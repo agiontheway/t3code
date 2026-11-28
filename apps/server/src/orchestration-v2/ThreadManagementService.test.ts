@@ -420,6 +420,10 @@ it.effect.each([
       },
     });
     expect(result.delivery).toBe(queued ? "queued" : mode === "restart" ? "restarted" : "steered");
+    // fork: Queued sends must not carry an auto intent that dispatch would resolve back to steering.
+    expect(dispatched && "deliveryIntent" in dispatched ? dispatched.deliveryIntent : undefined).toBe(
+      !queued && mode === "auto" ? "auto" : undefined,
+    );
   }).pipe(Effect.provide(layerTest));
 });
 
