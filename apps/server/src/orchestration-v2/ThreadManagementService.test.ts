@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   MessageId,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
@@ -312,6 +313,113 @@ it.effect.each([
         : "ThreadManagementWorktreeRestoreError",
     );
     expect(dispatched).toEqual(running ? ["message.dispatch"] : []);
+  }).pipe(Effect.provide(layerTest));
+});
+
+// fork: Queue known Claude questions before dispatch so thread-send delivery describes the committed intent.
+it.effect.each([
+  { scenario: "external auto", queued: true },
+  { scenario: "external explicit steer", queued: true },
+  { scenario: "attributed web", queued: true },
+  { scenario: "resolved question", queued: false },
+  { scenario: "approval", queued: false },
+  { scenario: "other provider", queued: false },
+  { scenario: "owner web", queued: false },
+  { scenario: "owner mobile", queued: false },
+  { scenario: "older turn", queued: false },
+  { scenario: "message capability", queued: false },
+  { scenario: "restart", queued: false },
+])("reports question-aware send delivery: $scenario", ({ scenario, queued }) => {
+  const threadId = ThreadId.make("thread:question-send");
+  const projectId = ProjectId.make("project:question-send");
+  const messageId = MessageId.make("message:question-send");
+  const runId = RunId.make("run:question-send");
+  const owner = scenario.startsWith("owner") || scenario === "attributed web";
+  const mode =
+    scenario === "restart" ? "restart" : scenario === "external explicit steer" ? "steer" : "auto";
+  let dispatched: OrchestrationV2ServerCommand | undefined;
+  const projection = () =>
+    ({
+      thread: {
+        id: threadId,
+        projectId,
+        deletedAt: null,
+        archivedAt: null,
+        modelSelection: { instanceId: ProviderInstanceId.make("instance"), model: "test" },
+      },
+      runs: [
+        {
+          id: runId,
+          status: queued && dispatched ? "queued" : "running",
+          activeAttemptId: "attempt",
+        },
+      ],
+      providerTurns: [
+        {
+          id: "turn:question-send",
+          runAttemptId: "attempt",
+          status: "running",
+          nativeTurnRef: { driver: scenario === "other provider" ? "codex" : "claudeAgent" },
+        },
+      ],
+      runtimeRequests: [
+        {
+          providerTurnId: scenario === "older turn" ? "turn:old" : "turn:question-send",
+          kind: scenario === "approval" ? "command" : "user_input",
+          status: scenario === "resolved question" ? "resolved" : "pending",
+          responseCapability: { type: scenario === "message capability" ? "message" : "live" },
+        },
+      ],
+      messages: dispatched ? [{ id: messageId, runId }] : [],
+      turnItems:
+        dispatched && !queued ? [{ type: "user_message", messageId, inputIntent: "steer" }] : [],
+    }) as unknown as OrchestrationV2ThreadProjection;
+  const layerTest = ThreadManagementService.layer.pipe(
+    Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+    Layer.provide(
+      Layer.mock(Orchestrator.OrchestratorV2)({
+        getThreadRecords: () => Effect.sync(projection),
+        dispatch: (command) =>
+          Effect.sync(() => {
+            dispatched = command;
+            return { sequence: 1, storedEvents: [] } as never;
+          }),
+      }),
+    ),
+    Layer.provide(
+      ServerSettings.layerTest({
+        providerInstances: {
+          [ProviderInstanceId.make("instance")]: { driver: "claudeAgent", enabled: true },
+        },
+      }),
+    ),
+    Layer.provideMerge(layerReceiptsTest),
+  );
+  return Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const result = yield* threads.sendToThread({
+      projectId,
+      threadId,
+      commandId: CommandId.make("command:question-send"),
+      messageId,
+      text: "Progress from another session",
+      attachments: [],
+      mode,
+      createdBy: owner ? "user" : "agent",
+      creationSource: scenario === "owner mobile" ? "mobile" : owner ? "web" : "mcp",
+      ...(scenario === "attributed web" ? { senderThreadId: ThreadId.make("thread:sender") } : {}),
+    });
+    expect(dispatched).toMatchObject({
+      type: "message.dispatch",
+      dispatchMode: {
+        type: queued
+          ? "queue_after_active"
+          : mode === "restart"
+            ? "restart_active"
+            : "steer_active",
+      },
+    });
+    expect(result.delivery).toBe(queued ? "queued" : mode === "restart" ? "restarted" : "steered");
   }).pipe(Effect.provide(layerTest));
 });
 

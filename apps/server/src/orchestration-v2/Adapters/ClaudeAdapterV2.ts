@@ -6628,6 +6628,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         const pendingRuntimeRequests = yield* Ref.make(
           new Map<string, PendingClaudeRuntimeRequest>(),
         );
+        // fork: Serialize question registration with the final steer check and prompt enqueue.
+        const questionSteerLock = yield* Semaphore.make(1);
         const mcpElicitationSessionGrants = yield* Ref.make(new Set<string>());
         // Background local_bash tasks can trigger wake turns on the query stream with no active provider turn.
         const lastTurnRouteByNativeThread = yield* Ref.make(
@@ -13404,7 +13406,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 answers,
               });
               return updated;
-            });
+            }).pipe(questionSteerLock.withPermits(1)); // fork: Registration cannot race the guarded offer.
             yield* Effect.all(
               [
                 emitProviderEvent({
@@ -15246,7 +15248,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               // fork: Recheck after asynchronous preparation, immediately before offering the prompt.
               restore(
                 guardQuestionSteer(turnInput).pipe(
-                  Effect.andThen(existing.query.offer(userMessage, commitOffer)),
+                  // fork: The preflight may yield; recheck under the registration lock through enqueue.
+                  Effect.andThen(
+                    guardQuestionSteer(turnInput).pipe(
+                      Effect.andThen(existing.query.offer(userMessage, commitOffer)),
+                      questionSteerLock.withPermits(1),
+                    ),
+                  ),
                 ),
               ).pipe(Effect.tap(() => Effect.sync(commitOffer))),
             ).pipe(

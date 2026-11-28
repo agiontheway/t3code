@@ -905,7 +905,12 @@ const make = Effect.gen(function* () {
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
-    const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
+    // fork: Report known question deferrals truthfully without loading resolved request history.
+    const target = yield* getProjectThreadRecords(
+      input,
+      ["runs", "providerTurns", "runtimeRequests"],
+      { runtimeRequestStatuses: ["pending"] },
+    );
     if (target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
         threadId: input.threadId,
@@ -940,7 +945,32 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    if ((explicitSteer || mode === "auto") && steerableRun !== undefined) {
+    // fork: A known live Claude question declines external steers; queue now so send reports its delivery.
+    const questionQueuesSend =
+      (mode === "auto" || mode === "steer") &&
+      steerableRun !== undefined &&
+      !(
+        input.createdBy === "user" &&
+        (input.creationSource === "web" || input.creationSource === "mobile") &&
+        input.senderThreadId === undefined &&
+        input.scheduledTaskId === undefined
+      ) &&
+      target.providerTurns.some(
+        (turn) =>
+          turn.runAttemptId === steerableRun.activeAttemptId &&
+          turn.status === "running" &&
+          turn.nativeTurnRef?.driver === "claudeAgent" &&
+          target.runtimeRequests.some(
+            (request) =>
+              request.providerTurnId === turn.id &&
+              request.kind === "user_input" &&
+              request.status === "pending" &&
+              request.responseCapability.type === "live",
+          ),
+      );
+    if (questionQueuesSend) {
+      dispatchMode = { type: "queue_after_active" };
+    } else if ((explicitSteer || mode === "auto") && steerableRun !== undefined) {
       dispatchMode = {
         type: mode === "restart" ? "restart_active" : "steer_active",
         targetRunId: steerableRun.id,
