@@ -1016,6 +1016,10 @@ const isClaudeConversationNotFound = (cause: Cause.Cause<ClaudeAgentSdkQueryRunn
   );
 };
 const isClaudeMcpRegistrationTimeoutError = Schema.is(ClaudeMcpRegistrationTimeoutError);
+// fork: Preserve declined steering as a queue decision across the adapter error boundary.
+const isProviderAdapterSteerDeclinedError = Schema.is(
+  ProviderAdapter.ProviderAdapterSteerDeclinedError,
+);
 const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
 );
@@ -5925,6 +5929,8 @@ type PendingClaudeRuntimeRequest =
     }
   | {
       readonly type: "user_input";
+      // fork: Only the active turn's unanswered question blocks external steering.
+      readonly providerTurnId: OrchestrationV2ProviderTurn["id"];
       readonly answers: Deferred.Deferred<ProviderUserInputAnswers, never>;
     };
 
@@ -13394,6 +13400,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const updated = new Map(current);
               updated.set(String(artifacts.request.id), {
                 type: "user_input",
+                providerTurnId: context.providerTurnId, // fork: Scope the steer guard to this turn.
                 answers,
               });
               return updated;
@@ -15070,6 +15077,35 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           yield* Fiber.joinAll(moves).pipe(Effect.timeoutOption(Math.max(0, remaining)));
         });
 
+        // fork: A prompt offer can withdraw AskUserQuestion; let the durable worker queue it instead.
+        const guardQuestionSteer = (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+          Effect.suspend(() => {
+            const message = turnInput.message;
+            if (
+              message.createdBy === "user" &&
+              (message.creationSource === "web" || message.creationSource === "mobile") &&
+              message.senderThreadId === undefined &&
+              message.scheduledTaskId === undefined
+            )
+              return Effect.void;
+            for (const pending of Ref.getUnsafe(pendingRuntimeRequests).values()) {
+              if (
+                pending.type === "user_input" &&
+                pending.providerTurnId === turnInput.providerTurnId &&
+                !Deferred.isDoneUnsafe(pending.answers)
+              ) {
+                return Effect.fail(
+                  new ProviderAdapter.ProviderAdapterSteerDeclinedError({
+                    driver: CLAUDE_PROVIDER,
+                    providerThreadId: turnInput.providerThread.id,
+                    providerTurnId: turnInput.providerTurnId,
+                  }),
+                );
+              }
+            }
+            return Effect.void;
+          });
+
         const steerTurn = Effect.fn("ClaudeAdapterV2.steerTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2SteerInput) {
             modelCatalog = yield* loadModelCatalog;
@@ -15092,6 +15128,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 detail: `Claude provider turn ${turnInput.providerTurnId} is not the active turn.`,
               });
             }
+            yield* guardQuestionSteer(turnInput); // fork: Avoid preparation for an already open question.
             // Claude echoes this uuid once it accepts the steer.
             const steerUuid = yield* random.uuidV4().pipe(
               Effect.filterOrFail(isClaudePromptUuid),
@@ -15206,9 +15243,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
             yield* emitSteerStatus(currentTurn, messageId, "pending");
             yield* Effect.uninterruptibleMask((restore) =>
-              restore(existing.query.offer(userMessage, commitOffer)).pipe(
-                Effect.tap(() => Effect.sync(commitOffer)),
-              ),
+              // fork: Recheck after asynchronous preparation, immediately before offering the prompt.
+              restore(
+                guardQuestionSteer(turnInput).pipe(
+                  Effect.andThen(existing.query.offer(userMessage, commitOffer)),
+                ),
+              ).pipe(Effect.tap(() => Effect.sync(commitOffer))),
             ).pipe(
               Effect.onError(() =>
                 currentTurn.pendingSteers.delete(steerUuid)
@@ -15220,14 +15260,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           (effect, turnInput) =>
             effect.pipe(
               Effect.scoped,
-              Effect.mapError(
-                (cause) =>
-                  new ProviderAdapter.ProviderAdapterSteerRunError({
-                    driver: CLAUDE_PROVIDER,
-                    providerThreadId: turnInput.providerThread.id,
-                    providerTurnId: turnInput.providerTurnId,
-                    cause,
-                  }),
+              Effect.mapError((cause) =>
+                // fork: Preserve the typed decline so the worker takes its durable queue fallback.
+                isProviderAdapterSteerDeclinedError(cause)
+                  ? cause
+                  : new ProviderAdapter.ProviderAdapterSteerRunError({
+                      driver: CLAUDE_PROVIDER,
+                      providerThreadId: turnInput.providerThread.id,
+                      providerTurnId: turnInput.providerTurnId,
+                      cause,
+                    }),
               ),
             ),
         );

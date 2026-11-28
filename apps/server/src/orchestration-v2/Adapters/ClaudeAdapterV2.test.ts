@@ -8952,6 +8952,213 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     ),
   );
 
+  // fork: Keep questions answerable across external steer preparation and answer races.
+  it.effect.each([
+    "pending",
+    "server",
+    "user mcp",
+    "agent provider",
+    "attributed web",
+    "opens during preparation",
+    "answers during submission",
+    "no question",
+    "owner web",
+    "owner mobile",
+    "approval",
+  ] as const)("guards question steering: %s", (scenario) =>
+    Effect.gen(function* () {
+      const preparing = yield* Deferred.make<void>();
+      const releasePreparation = yield* Deferred.make<void>();
+      let gatePreparation = false;
+      let promptOffers = 0;
+      // @effect-diagnostics-next-line abortControllerInEffect:off -- The fake SDK withdraws a question when it receives another prompt.
+      const questionAbort = new AbortController();
+      const harness = yield* makeWakeHarnessWithOptions({
+        offer: () =>
+          Effect.sync(() => {
+            if (++promptOffers > 1 && scenario === "answers during submission")
+              questionAbort.abort();
+          }),
+        applyFlagSettings: () =>
+          scenario === "opens during preparation" && gatePreparation
+            ? Deferred.succeed(preparing, undefined).pipe(
+                Effect.andThen(Deferred.await(releasePreparation)),
+              )
+            : Effect.void,
+        modelCatalog: Effect.suspend(() =>
+          gatePreparation && scenario === "answers during submission"
+            ? Deferred.succeed(preparing, undefined).pipe(
+                Effect.andThen(Deferred.await(releasePreparation)),
+                Effect.as(BUNDLED_CLAUDE_MODEL_CATALOG),
+              )
+            : Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG),
+        ),
+      });
+      const idAllocator = yield* IdAllocator.IdAllocatorV2;
+      const input = makeClaudeTestTurnInput({
+        threadId: harness.threadId,
+        providerThread: harness.providerThread,
+        now: yield* DateTime.now,
+        attemptId: RunAttemptId.make("attempt-question-steer"),
+        text: "Choose a target.",
+        attachments: [],
+        modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "claude-opus-5-5" },
+        runtimePolicy:
+          scenario === "approval"
+            ? ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "auto",
+                interactionMode: "default",
+                cwd: "/workspace",
+              })
+            : CLAUDE_TEST_RUNTIME_POLICY,
+      });
+      yield* harness.runtime.startTurn(input);
+      const canUseTool = harness.getOpenedOptions()!.canUseTool!;
+      const questionInput = {
+        questions: [
+          {
+            header: "Target",
+            question: "Choose a target",
+            options: [
+              { label: "Staging", description: "Test target" },
+              { label: "Production", description: "Live target" },
+            ],
+            multiSelect: false,
+          },
+        ],
+      };
+      const ask = Effect.promise(() =>
+        canUseTool(
+          scenario === "approval" ? "Bash" : "AskUserQuestion",
+          scenario === "approval" ? { command: "make" } : questionInput,
+          {
+            signal: questionAbort.signal,
+            toolUseID: "question-steer",
+            requestId: "question-steer",
+          },
+        ),
+      ).pipe(Effect.forkScoped);
+      const beforePreparation =
+        scenario !== "opens during preparation" && scenario !== "no question";
+      const question = beforePreparation ? yield* ask : undefined;
+      const request = beforePreparation
+        ? (yield* Queue.take(harness.runtimeRequestReceipts)).runtimeRequest
+        : undefined;
+      gatePreparation =
+        scenario === "opens during preparation" || scenario === "answers during submission";
+      const steer = yield* harness.runtime
+        .steerTurn({
+          threadId: harness.threadId,
+          runId: input.runId,
+          providerThread: harness.providerThread,
+          providerTurnId: idAllocator.derive.providerTurn({
+            driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+            nativeTurnId: `turn:${input.attemptId}`,
+          }),
+          ...(scenario === "opens during preparation"
+            ? { modelSelection: { ...CLAUDE_TEST_MODEL_SELECTION, model: "claude-sonnet-4-6" } }
+            : {}),
+          message: {
+            createdBy:
+              scenario.startsWith("owner") ||
+              scenario === "user mcp" ||
+              scenario === "attributed web"
+                ? "user"
+                : scenario === "server"
+                  ? "system"
+                  : "agent",
+            creationSource:
+              scenario === "owner web" || scenario === "attributed web"
+                ? "web"
+                : scenario === "owner mobile"
+                  ? "mobile"
+                  : scenario === "server"
+                    ? "server"
+                    : scenario === "agent provider"
+                      ? "provider"
+                      : "mcp",
+            ...(scenario === "attributed web"
+              ? { senderThreadId: ThreadId.make("thread:sender") }
+              : {}),
+            messageId: MessageId.make("external-steer"),
+            text: "Progress from another session",
+            attachments: [],
+          },
+        })
+        .pipe(Effect.result, Effect.forkScoped);
+      if (gatePreparation) yield* Deferred.await(preparing);
+      const duringQuestion = scenario === "opens during preparation" ? yield* ask : undefined;
+      const duringRequest =
+        duringQuestion === undefined
+          ? undefined
+          : (yield* Queue.take(harness.runtimeRequestReceipts)).runtimeRequest;
+      if (scenario === "answers during submission") {
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: request!.id,
+          answers: { "Choose a target": "Staging" },
+        });
+      }
+      yield* Deferred.succeed(releasePreparation, undefined);
+      const outcome = yield* Fiber.join(steer);
+      const declined = [
+        "pending",
+        "opens during preparation",
+        "server",
+        "user mcp",
+        "agent provider",
+        "attributed web",
+      ].includes(scenario);
+      if (scenario === "answers during submission") {
+        const answer = yield* Fiber.join(question!);
+        assert.equal(answer?.behavior, "allow");
+        if (answer?.behavior === "allow")
+          assert.deepEqual(answer.updatedInput, {
+            ...questionInput,
+            answers: { "Choose a target": "Staging" },
+          });
+      }
+      if (declined) {
+        assert.equal(outcome._tag, "Failure");
+        if (outcome._tag === "Failure")
+          assert.equal(outcome.failure._tag, "ProviderAdapterSteerDeclinedError");
+      } else assert.equal(outcome._tag, "Success");
+      assert.lengthOf(harness.offeredMessages, declined ? 1 : 2);
+      if (scenario !== "answers during submission" && scenario !== "no question") {
+        const liveRequest = request ?? duringRequest!;
+        assert.isFalse(
+          harness.events.some(
+            (event) =>
+              event.type === "runtime_request.updated" &&
+              event.runtimeRequest.id === liveRequest.id &&
+              event.runtimeRequest.status === "cancelled",
+          ),
+        );
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: liveRequest.id,
+          ...(scenario === "approval"
+            ? { decision: "accept" as const }
+            : { answers: { "Choose a target": "Staging" } }),
+        });
+        const answer = yield* Fiber.join(question ?? duringQuestion!);
+        assert.equal(answer?.behavior, "allow");
+        if (scenario !== "approval" && answer?.behavior === "allow")
+          assert.deepEqual(answer.updatedInput, {
+            ...questionInput,
+            answers: { "Choose a target": "Staging" },
+          });
+      }
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("fails a model-changing steer when the turn ends during the selection change", () =>
     Effect.gen(function* () {
       let duringFlags: Effect.Effect<void> = Effect.void;
