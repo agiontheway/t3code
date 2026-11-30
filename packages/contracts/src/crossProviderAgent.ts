@@ -19,36 +19,37 @@ export const CROSS_PROVIDER_AGENT_TOOL_NAMES = [
 ] as const;
 export type CrossProviderAgentToolName = (typeof CROSS_PROVIDER_AGENT_TOOL_NAMES)[number];
 
-/** Drivers that may act as cross-provider callers and targets. */
-const CROSS_PROVIDER_AGENT_SUPPORTED_DRIVER_KINDS = ["claudeAgent", "codex"] as const;
-export type CrossProviderAgentSupportedDriverKind =
-  (typeof CROSS_PROVIDER_AGENT_SUPPORTED_DRIVER_KINDS)[number];
-export const CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS: ReadonlyArray<ProviderDriverKind> =
-  CROSS_PROVIDER_AGENT_SUPPORTED_DRIVER_KINDS.map((kind) => ProviderDriverKind.make(kind));
+// fork: target eligibility does not grant the provider orchestration tools.
+const CROSS_PROVIDER_AGENT_CALLER_DRIVER_KINDS = ["claudeAgent", "codex"] as const;
+export const CROSS_PROVIDER_AGENT_CALLER_DRIVERS: ReadonlyArray<ProviderDriverKind> =
+  CROSS_PROVIDER_AGENT_CALLER_DRIVER_KINDS.map((kind) => ProviderDriverKind.make(kind));
+const CROSS_PROVIDER_AGENT_TARGET_DRIVER_KINDS = [
+  ...CROSS_PROVIDER_AGENT_CALLER_DRIVER_KINDS,
+  "antigravity",
+] as const;
+type CrossProviderAgentTargetDriverKind = (typeof CROSS_PROVIDER_AGENT_TARGET_DRIVER_KINDS)[number];
+export const CROSS_PROVIDER_AGENT_TARGET_DRIVERS: ReadonlyArray<ProviderDriverKind> =
+  CROSS_PROVIDER_AGENT_TARGET_DRIVER_KINDS.map((kind) => ProviderDriverKind.make(kind));
 
-function isCrossProviderAgentSupportedDriverKind(
+function isCrossProviderAgentTargetDriverKind(
   driver: string,
-): driver is CrossProviderAgentSupportedDriverKind {
-  return (CROSS_PROVIDER_AGENT_SUPPORTED_DRIVER_KINDS as ReadonlyArray<string>).includes(driver);
+): driver is CrossProviderAgentTargetDriverKind {
+  return (CROSS_PROVIDER_AGENT_TARGET_DRIVER_KINDS as ReadonlyArray<string>).includes(driver);
 }
 
-/**
- * The `modelSelection.options` id each supported driver reads its reasoning
- * effort from (Claude: `effort`, Codex: `reasoningEffort`). A child's
- * resolved effort is stored under the target driver's id so the adapter
- * applies it exactly as it would a user-selected one. Keyed by the supported
- * driver union so adding a driver forces a decision here.
- */
+// fork: persist effort under the option id the target adapter reads, just like a UI selection.
+// Keying by the target union forces an effort decision for each newly eligible driver.
 const CROSS_PROVIDER_AGENT_EFFORT_OPTION_IDS: Readonly<
-  Record<CrossProviderAgentSupportedDriverKind, string>
+  Record<CrossProviderAgentTargetDriverKind, string>
 > = {
   claudeAgent: "effort",
   codex: "reasoningEffort",
+  antigravity: "thought_level",
 };
 
 export function crossProviderAgentEffortOptionId(driver: ProviderDriverKind): string | undefined {
   const kind: string = driver;
-  return isCrossProviderAgentSupportedDriverKind(kind)
+  return isCrossProviderAgentTargetDriverKind(kind)
     ? CROSS_PROVIDER_AGENT_EFFORT_OPTION_IDS[kind]
     : undefined;
 }
@@ -179,7 +180,13 @@ export const CrossProviderAgentCatalogRoute = Schema.Struct({
   providerInstanceId: ProviderInstanceId,
   displayName: TrimmedNonEmptyString,
   driver: ProviderDriverKind,
-  models: Schema.Array(Schema.Struct({ slug: TrimmedNonEmptyString, name: TrimmedNonEmptyString })),
+  models: Schema.Array(
+    Schema.Struct({
+      slug: TrimmedNonEmptyString,
+      name: TrimmedNonEmptyString,
+      effortLevels: Schema.optionalKey(Schema.Array(Schema.String)),
+    }),
+  ),
   isCallerInstance: Schema.Boolean,
 });
 export type CrossProviderAgentCatalogRoute = typeof CrossProviderAgentCatalogRoute.Type;

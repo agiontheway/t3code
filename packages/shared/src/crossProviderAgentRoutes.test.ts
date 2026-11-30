@@ -34,6 +34,12 @@ const codexApiKey = provider("codex_openrouter", "codex", { auth: { status: "unk
 const claudeSignedOut = provider("claude_work", "claudeAgent", {
   auth: { status: "unauthenticated" },
 });
+const antigravity = provider("antigravity", "antigravity");
+const antigravityDisabled = provider("antigravity_off", "antigravity", { enabled: false });
+const antigravityMissing = provider("antigravity_missing", "antigravity", { installed: false });
+const antigravitySignedOut = provider("antigravity_signed_out", "antigravity", {
+  auth: { status: "unauthenticated" },
+});
 const cursor = provider("cursor", "cursor");
 const codexDisabled = provider("codex_off", "codex", { enabled: false });
 const codexMissing = provider("codex_missing", "codex", { installed: false });
@@ -48,14 +54,19 @@ const allProviders = [
   codexDisabled,
   codexMissing,
   codexUnavailable,
+  antigravity,
+  antigravityDisabled,
+  antigravityMissing,
+  antigravitySignedOut,
 ];
 
 describe("deriveDefaultCrossProviderAgentRoutes", () => {
-  it("routes every enabled, installed, not signed-out Claude/Codex instance with all models", () => {
+  it("routes every enabled, installed, not signed-out Claude/Codex/Antigravity instance with all models", () => {
     expect(deriveDefaultCrossProviderAgentRoutes(allProviders)).toEqual({
       [codex.instanceId]: { enabled: true, models: [] },
       [claude.instanceId]: { enabled: true, models: [] },
       [codexApiKey.instanceId]: { enabled: true, models: [] },
+      [antigravity.instanceId]: { enabled: true, models: [] },
     });
   });
 });
@@ -64,7 +75,12 @@ describe("resolveCrossProviderAgentRoutes", () => {
   it("falls back to the generated defaults when no routes are configured", () => {
     expect(
       resolveCrossProviderAgentRoutes({}, allProviders).map((route) => route.providerInstanceId),
-    ).toEqual([codex.instanceId, claude.instanceId, codexApiKey.instanceId]);
+    ).toEqual([
+      codex.instanceId,
+      claude.instanceId,
+      codexApiKey.instanceId,
+      antigravity.instanceId,
+    ]);
   });
 
   it("keeps only enabled explicit routes and never widens to unlisted instances", () => {
@@ -80,6 +96,23 @@ describe("resolveCrossProviderAgentRoutes", () => {
     ]);
   });
 
+  it("preserves an explicit Antigravity model allowlist", () => {
+    expect(
+      resolveCrossProviderAgentRoutes(
+        {
+          [antigravity.instanceId]: { enabled: true, models: ["gemini-3.1-pro"] },
+        },
+        allProviders,
+      ),
+    ).toEqual([
+      {
+        providerInstanceId: antigravity.instanceId,
+        provider: antigravity,
+        models: ["gemini-3.1-pro"],
+      },
+    ]);
+  });
+
   it("drops an explicit route whose instance is no longer a candidate", () => {
     expect(
       resolveCrossProviderAgentRoutes(
@@ -88,6 +121,9 @@ describe("resolveCrossProviderAgentRoutes", () => {
           [cursor.instanceId]: { enabled: true, models: [] },
           [codexDisabled.instanceId]: { enabled: true, models: [] },
           [codexUnavailable.instanceId]: { enabled: true, models: [] },
+          [antigravityDisabled.instanceId]: { enabled: true, models: [] },
+          [antigravityMissing.instanceId]: { enabled: true, models: [] },
+          [antigravitySignedOut.instanceId]: { enabled: true, models: [] },
         },
         allProviders,
       ),

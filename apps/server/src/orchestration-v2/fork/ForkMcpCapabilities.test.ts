@@ -5,6 +5,7 @@ import { forkDisabledT3McpToolNames, forkMcpCapabilities } from "./ForkMcpCapabi
 
 const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
+const antigravity = ProviderDriverKind.make("antigravity");
 const cursor = ProviderDriverKind.make("cursor");
 
 const root = {
@@ -70,7 +71,7 @@ describe("forkMcpCapabilities", () => {
   });
 
   it("never grants agent tools to an unsupported caller", () => {
-    for (const driver of [cursor, undefined]) {
+    for (const driver of [cursor, antigravity, undefined]) {
       expect(
         forkMcpCapabilities({
           thread: root,

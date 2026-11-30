@@ -1,14 +1,8 @@
-/**
- * fork: the cross-provider agent tools (`agent_*`) as aliases over the native delegated-task
- * substrate. Children are native app-owned delegated tasks; this layer keeps the 0.0.45 inputs,
- * outputs and error codes and adds what native lacks: the route allowlist,
- * the Claude/Codex driver filter, effort inheritance, the head + tail output cap,
- * multi-child waits (clamped and rate limited, see `waitGuard.ts`) and ownership by any
- * ancestor. Depth and the orchestration grant are applied by `DelegationPolicy` inside
- * `OrchestratorMcpService.delegateTask`.
- */
+// fork: agent_* aliases use native app-owned delegated tasks; keep lifecycle and grants there.
+// This layer owns route/caller eligibility, effort inheritance, output caps and ancestor ownership.
 import {
-  CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS,
+  CROSS_PROVIDER_AGENT_CALLER_DRIVERS,
+  CROSS_PROVIDER_AGENT_TARGET_DRIVERS,
   type CrossProviderAgentCatalogOutput,
   type CrossProviderAgentCatalogRoute,
   type CrossProviderAgentError,
@@ -49,6 +43,7 @@ import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import {
   applyOutputCap,
   childStateFromTaskStatus,
+  crossProviderAgentEffortLevels,
   resolveCrossProviderEffort,
   threadTitle,
 } from "./policy.ts";
@@ -187,7 +182,7 @@ const make = Effect.gen(function* () {
       const callerProvider = providers.find((provider) => provider.instanceId === callerInstanceId);
       if (
         callerProvider === undefined ||
-        !CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS.includes(callerProvider.driver)
+        !CROSS_PROVIDER_AGENT_CALLER_DRIVERS.includes(callerProvider.driver)
       ) {
         return yield* fail({
           code: "unsupported_caller",
@@ -313,7 +308,11 @@ const make = Effect.gen(function* () {
             driver: route.provider.driver,
             models: route.provider.models
               .filter((model) => route.models.length === 0 || route.models.includes(model.slug))
-              .map((model) => ({ slug: model.slug, name: model.name })),
+              .map((model) => ({
+                slug: model.slug,
+                name: model.name,
+                effortLevels: crossProviderAgentEffortLevels(route.provider.driver, model),
+              })),
             isCallerInstance: route.providerInstanceId === context.callerProvider.instanceId,
           });
         }
@@ -339,7 +338,7 @@ const make = Effect.gen(function* () {
         const targetInstanceId = ProviderInstanceId.make(input.providerInstanceId);
         const target = providers.find((provider) => provider.instanceId === targetInstanceId);
         const supportedTarget =
-          target !== undefined && CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS.includes(target.driver);
+          target !== undefined && CROSS_PROVIDER_AGENT_TARGET_DRIVERS.includes(target.driver);
         const enabledForProject =
           !supportedTarget ||
           (target.enabled &&
@@ -380,6 +379,18 @@ const make = Effect.gen(function* () {
           return yield* fail({
             code: "model_not_offered",
             message: "That exact model is not offered on that provider instance.",
+            providerInstanceId: targetInstanceId,
+            model: input.model,
+          });
+        }
+        if (
+          input.allowOrchestration === true &&
+          !CROSS_PROVIDER_AGENT_CALLER_DRIVERS.includes(route.provider.driver)
+        ) {
+          return yield* fail({
+            code: "invalid_input",
+            message:
+              "That provider cannot receive orchestration tools; omit allowOrchestration or set it to false. Only Claude and Codex children can orchestrate.",
             providerInstanceId: targetInstanceId,
             model: input.model,
           });

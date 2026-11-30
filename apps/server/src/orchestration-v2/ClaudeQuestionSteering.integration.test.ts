@@ -1,0 +1,536 @@
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  ClaudeSettings,
+  CommandId,
+  MessageId,
+  ProjectId,
+  ProviderInstanceId,
+  type RunId,
+  ThreadId,
+  type OrchestrationV2DomainEvent,
+} from "@t3tools/contracts";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Fiber from "effect/Fiber";
+import { dual } from "effect/Function";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
+import * as Scheduler from "effect/Scheduler";
+import * as Schema from "effect/Schema";
+import { vi } from "vite-plus/test";
+import * as Stream from "effect/Stream";
+import * as EffectOutbox from "./EffectOutbox.ts";
+import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
+import * as EffectWorker from "./EffectWorker.ts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as Orchestrator from "./Orchestrator.ts";
+import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
+import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
+
+// fork: Observe guard reads without changing the adapter's checks or the live SDK boundary.
+vi.mock("effect/Ref", async (importOriginal) => ({
+  ...(await importOriginal<typeof Ref>()),
+}));
+
+const sessionId = "automatic-delivery-session";
+const settings = Schema.decodeSync(ClaudeSettings)({});
+const refusal =
+  "The user doesn't want to take this action right now. STOP what you are doing and wait for the user to tell you how to proceed.";
+const statusIds = ["status-1", "status-2", "status-3", "status-4"];
+const modelSelection = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-sonnet-4-6",
+};
+
+function frame(value: unknown): SDKMessage {
+  return value as SDKMessage;
+}
+
+const batch = frame({
+  type: "assistant",
+  uuid: "batch",
+  session_id: sessionId,
+  parent_tool_use_id: null,
+  message: {
+    id: "tool-batch",
+    role: "assistant",
+    type: "message",
+    model: modelSelection.model,
+    content: [
+      { type: "tool_use", id: "build", name: "Bash", input: { command: "make" } },
+      ...statusIds.map((id) => ({
+        type: "tool_use",
+        id,
+        name: "mcp__t3-code__task_status",
+        input: { taskId: id },
+      })),
+    ],
+    stop_reason: "tool_use",
+    stop_sequence: null,
+    usage: { input_tokens: 1, output_tokens: 1 },
+  },
+});
+
+const toolResult = (id: string, cancelled: boolean) =>
+  frame({
+    type: "user",
+    uuid: `result-${id}`,
+    session_id: sessionId,
+    parent_tool_use_id: null,
+    message: {
+      role: "user",
+      content: [
+        {
+          type: "tool_result",
+          tool_use_id: id,
+          is_error: cancelled,
+          content: cancelled ? refusal : id === "build" ? "build OK" : "Task completed normally",
+        },
+      ],
+    },
+    ...(cancelled ? { tool_result_meta: [{ id, non_execution_kind: "cancelled" }] } : {}),
+  });
+
+const result = (uuid: string, aborted: boolean) =>
+  frame({
+    type: "result",
+    subtype: "success",
+    uuid,
+    session_id: sessionId,
+    is_error: false,
+    num_turns: 1,
+    result: "",
+    stop_reason: "end_turn",
+    terminal_reason: aborted ? "aborted_tools" : "completed",
+    permission_denials: [],
+    duration_ms: 1,
+    duration_api_ms: 1,
+    total_cost_usd: 0,
+    usage: { input_tokens: 1, output_tokens: 1 },
+    modelUsage: {},
+  });
+
+// fork: Reproduce SDK question withdrawal on an offered steer through the durable worker.
+const deliveries = [
+  "steer",
+  "post-check steer",
+  "locked-check steer",
+  "queue",
+  "tool result",
+  "native background completion",
+] as const;
+
+it.effect.each(deliveries)("preserves an open question for other-session %s", (delivery) =>
+  Effect.gen(function* () {
+    const cwd = yield* checkpointWorkspace("claude-automatic-delivery");
+    const sdkMessages = yield* Queue.unbounded<SDKMessage>();
+    const offers: SDKUserMessage[] = [];
+    let canUseTool: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["canUseTool"];
+    // @effect-diagnostics-next-line abortControllerInEffect:off - The fake SDK interrupts its batch independently of the test fiber.
+    const batchAbort = new AbortController();
+    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+      instanceId: modelSelection.instanceId,
+      settings,
+      environment: {},
+      attachmentsDir: cwd,
+      fileSystem: yield* FileSystem.FileSystem,
+      path: yield* Path.Path,
+      random: yield* SecureRandom.SecureRandom,
+      idAllocator: yield* IdAllocator.IdAllocatorV2,
+      queryRunner: {
+        allocateSessionId: Effect.succeed(sessionId),
+        open: (input) => {
+          canUseTool = input.options.canUseTool;
+          return Effect.succeed({
+            messages: Stream.fromQueue(sdkMessages),
+            offer: (message) =>
+              Effect.sync(() => {
+                offers.push(message);
+                // Model the supplied AskUserQuestion withdrawal trace, including next-priority input; this fake does not prove CLI behavior.
+                if (offers.length > 1 && delivery !== "locked-check steer") {
+                  batchAbort.abort({ kind: "interrupt" });
+                }
+              }),
+            setModel: () => Effect.void,
+            applyFlagSettings: () => Effect.void,
+            setPermissionMode: () => Effect.void,
+            renameSession: () => Effect.void,
+            backgroundTasks: () => Effect.succeed(false),
+            mcpServerStatus: Effect.succeed([]),
+            readMcpResource: () => Effect.die("unexpected MCP resource read"),
+            callMcpTool: () => Effect.die("unexpected MCP tool call"),
+            mcpAuthenticate: () => Effect.die("unexpected MCP sign-in"),
+            mcpSubmitOAuthCallbackUrl: () => Effect.die("unexpected MCP sign-in"),
+            reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
+            listPermissionRules: Effect.die("unexpected permission rules read"),
+            stopTask: () => Effect.void,
+            interrupt: Effect.die("automatic delivery must never interrupt"),
+            close: Effect.void,
+          });
+        },
+        forkSession: () => Effect.die("unused"),
+        subagentLaunchToolUseId: () => Effect.succeed(null),
+        subagentModel: () => Effect.succeed(null),
+        assertComplete: Effect.void,
+      },
+    });
+    yield* Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+      const threadId = ThreadId.make("thread:automatic-delivery");
+      const projectId = ProjectId.make("project:automatic-delivery");
+      const watch = (predicate: (event: OrchestrationV2DomainEvent) => boolean) =>
+        orchestrator.streamDomainEvents.pipe(
+          Stream.filter(predicate),
+          Stream.take(1),
+          Stream.runDrain,
+          Effect.forkScoped,
+        );
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("create"),
+        threadId,
+        projectId,
+        title: "Automatic delivery",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: cwd,
+        createdBy: "user",
+        creationSource: "web",
+      });
+      const running = yield* watch(
+        (event) => event.type === "provider-turn.updated" && event.payload.status === "running",
+      );
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("first"),
+        threadId,
+        messageId: MessageId.make("first"),
+        text: "Build and check all four tasks.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      });
+      yield* worker.drain();
+      yield* Fiber.join(running);
+      const toolReady = yield* watch(
+        (event) =>
+          event.type === "turn-item.updated" &&
+          event.payload.nativeItemRef?.nativeId === "status-4",
+      );
+      yield* Queue.offer(sdkMessages, batch);
+      yield* Fiber.join(toolReady);
+      if (delivery === "native background completion") {
+        const started = yield* watch(
+          (event) =>
+            event.type === "provider-thread.updated" &&
+            event.payload.pendingBackgroundTasks?.some(
+              (task) => task.taskId === "task-question-steer",
+            ) === true,
+        );
+        yield* Queue.offer(
+          sdkMessages,
+          frame({
+            type: "system",
+            subtype: "task_started",
+            task_id: "task-question-steer",
+            tool_use_id: "build",
+            description: "Background build",
+            is_backgrounded: true,
+            task_type: "local_bash",
+            uuid: "task-question-steer-start",
+            session_id: sessionId,
+          }),
+        );
+        yield* Fiber.join(started);
+      }
+      const pending = yield* watch(
+        (event) => event.type === "runtime-request.updated" && event.payload.status === "pending",
+      );
+      const ask = Effect.promise(() =>
+        canUseTool!(
+          "AskUserQuestion",
+          {
+            questions: [
+              {
+                header: "Target",
+                question: "Choose a target",
+                options: [
+                  { label: "Staging", description: "Test target" },
+                  { label: "Production", description: "Live target" },
+                ],
+                multiSelect: false,
+              },
+            ],
+          },
+          {
+            signal: batchAbort.signal,
+            toolUseID: "question-question-steer",
+            requestId: "permission-question-steer",
+          },
+        ),
+      ).pipe(Effect.forkScoped);
+      const lateQuestion = delivery === "post-check steer" || delivery === "locked-check steer";
+      let permission = lateQuestion ? undefined : yield* ask;
+      if (permission !== undefined) yield* Fiber.join(pending);
+      const before = yield* orchestrator.getThreadProjection(threadId);
+      let request = before.runtimeRequests[0]!;
+      const parent = before.runs[0]!;
+      if (delivery === "native background completion") {
+        const completed = yield* watch(
+          (event) =>
+            event.type === "provider-thread.updated" &&
+            !event.payload.pendingBackgroundTasks?.some(
+              (task) => task.taskId === "task-question-steer",
+            ),
+        );
+        yield* Queue.offer(
+          sdkMessages,
+          frame({
+            type: "system",
+            subtype: "task_notification",
+            task_id: "task-question-steer",
+            tool_use_id: "build",
+            status: "completed",
+            output_file: "/workspace/missing-output.txt",
+            summary: "Build completed",
+            uuid: "task-question-steer-end",
+            session_id: sessionId,
+          }),
+        );
+        yield* Fiber.join(completed);
+      } else if (delivery === "tool result") {
+        const completed = yield* watch(
+          (event) =>
+            event.type === "turn-item.updated" &&
+            event.payload.nativeItemRef?.nativeId === "build" &&
+            event.payload.status === "completed",
+        );
+        yield* Queue.offer(sdkMessages, toolResult("build", false));
+        yield* Fiber.join(completed);
+      } else if (lateQuestion) {
+        // fork: Force the reviewer's scheduler yield after the old final guard, before offer.
+        const paused = yield* Deferred.make<void>();
+        const scheduler = yield* Scheduler.Scheduler;
+        const dispatcher = scheduler.makeDispatcher();
+        const lockWins = delivery === "locked-check steer";
+        const pauseAfter = lockWins ? 3 : 2;
+        let pendingRef: unknown;
+        let questionCount = () => -1;
+        let checks = 0;
+        let hold = false;
+        let resume: (() => void) | undefined;
+        const getUnsafe = Ref.getUnsafe;
+        using reads = vi.spyOn(Ref, "getUnsafe").mockImplementation(<A>(ref: Ref.Ref<A>): A => {
+          const value = getUnsafe(ref);
+          if (value instanceof Map && ++checks === pauseAfter) {
+            pendingRef = ref;
+            questionCount = () => {
+              const requests = getUnsafe(ref);
+              return requests instanceof Map ? requests.size : -1;
+            };
+            hold = true;
+          }
+          return value;
+        });
+        const probe: Scheduler.Scheduler = {
+          executionMode: scheduler.executionMode,
+          shouldYield: (fiber) => hold || scheduler.shouldYield(fiber),
+          makeDispatcher: () => ({
+            scheduleTask: (task, priority) => {
+              if (hold) {
+                hold = false;
+                resume = () => dispatcher.scheduleTask(task, priority);
+                Deferred.doneUnsafe(paused, Effect.void);
+              } else dispatcher.scheduleTask(task, priority);
+            },
+            flush: () => dispatcher.flush(),
+          }),
+        };
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("other-session-message"),
+          threadId,
+          messageId: MessageId.make("other-session-message"),
+          text: "Progress from another session",
+          attachments: [],
+          dispatchMode: { type: "steer_active", targetRunId: parent.id },
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:sender"),
+        });
+        const draining = yield* worker
+          .drain()
+          .pipe(Effect.provideService(Scheduler.Scheduler, probe), Effect.forkScoped);
+        yield* Deferred.await(paused);
+        reads.mockRestore();
+        const registering = yield* Deferred.make<void>();
+        const update = Ref.update;
+        using _registrations = vi.spyOn(Ref, "update").mockImplementation(
+          dual(2, <A>(ref: Ref.Ref<A>, f: (value: A) => A) => {
+            if (ref === pendingRef) Deferred.doneUnsafe(registering, Effect.void);
+            return update(ref, f);
+          }),
+        );
+        permission = yield* ask;
+        if (lockWins) {
+          // fork: Even a scheduler yield after the locked final check cannot publish a question before offer.
+          yield* Deferred.await(registering);
+          assert.equal(questionCount(), 0);
+          assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runtimeRequests, 0);
+          yield* Effect.sync(() => resume!());
+          yield* Fiber.join(pending);
+        } else {
+          yield* Fiber.join(pending);
+          yield* Effect.sync(() => resume!());
+        }
+        request = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]!;
+        assert.equal(checks, pauseAfter);
+        yield* Fiber.join(draining);
+      } else {
+        // fork: Two declined steers must keep their receipt identity, attribution and queue order.
+        for (const suffix of delivery === "steer" ? ["", "-second"] : [""]) {
+          yield* orchestrator.dispatch({
+            type: "message.dispatch",
+            commandId: CommandId.make(`other-session-message${suffix}`),
+            threadId,
+            messageId: MessageId.make(`other-session-message${suffix}`),
+            text: `Progress from another session${suffix}`,
+            attachments: [],
+            dispatchMode:
+              delivery === "steer"
+                ? { type: "steer_active", targetRunId: parent.id }
+                : { type: "queue_after_active" },
+            createdBy: "agent",
+            creationSource: "mcp",
+            senderThreadId: ThreadId.make("thread:sender"),
+          });
+          yield* worker.drain();
+        }
+      }
+      yield* worker.drain();
+      const after = yield* orchestrator.getThreadProjection(threadId);
+      assert.equal(after.runtimeRequests.find((row) => row.id === request.id)!.status, "pending");
+      const offersBeforeQuestion = delivery === "locked-check steer" ? 2 : 1;
+      assert.lengthOf(
+        offers,
+        offersBeforeQuestion,
+        "no prompt may be offered while the question is pending",
+      );
+      assert.isFalse(batchAbort.signal.aborted);
+      const queued = after.runs.filter((run) => run.status === "queued");
+      assert.lengthOf(
+        queued,
+        delivery === "steer" ? 2 : delivery === "queue" || delivery === "post-check steer" ? 1 : 0,
+      );
+      if (delivery === "steer" || delivery === "post-check steer") {
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const effects = yield* outbox.listByCommandId(CommandId.make("other-session-message"));
+        assert.isTrue(
+          effects.some(
+            (effect) =>
+              effect.request.type === "provider-turn.steer" && effect.status === "succeeded",
+          ),
+        );
+      }
+      yield* orchestrator.dispatch({
+        type: "runtime-request.respond",
+        commandId: CommandId.make("answer"),
+        threadId,
+        requestId: request.id,
+        answers: { "Choose a target": "Staging" },
+      });
+      yield* worker.drain();
+      assert.deepEqual(yield* Fiber.join(permission!), {
+        behavior: "allow",
+        updatedInput: {
+          questions: [
+            {
+              header: "Target",
+              question: "Choose a target",
+              options: [
+                { label: "Staging", description: "Test target" },
+                { label: "Production", description: "Live target" },
+              ],
+              multiSelect: false,
+            },
+          ],
+          answers: { "Choose a target": "Staging" },
+        },
+        toolUseID: "question-question-steer",
+      });
+      const finish = (runId: RunId) =>
+        watch(
+          (event) =>
+            event.type === "run.updated" &&
+            event.payload.id === runId &&
+            event.payload.status === "completed",
+        );
+      const finished = yield* finish(parent.id);
+      yield* Queue.offer(sdkMessages, toolResult("build", false));
+      for (const id of statusIds) yield* Queue.offer(sdkMessages, toolResult(id, false));
+      yield* Queue.offer(sdkMessages, result("parent-completed", false));
+      yield* Fiber.join(finished);
+      yield* worker.drain();
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      for (const [index, run] of queued.entries()) {
+        assert.lengthOf(offers, index + 2);
+        const content = JSON.stringify(offers[index + 1]!.message.content);
+        assert.include(content, "the agent in T3 thread");
+        assert.include(content, "thread:sender");
+        assert.include(content, `Progress from another session${index === 0 ? "" : "-second"}`);
+        if (index === 0) assert.notInclude(content, "-second");
+        const nextFinished = yield* finish(run.id);
+        yield* Queue.offer(sdkMessages, result(`queued-completed-${index}`, false));
+        yield* Fiber.join(nextFinished);
+        yield* worker.drain();
+        yield* orchestrator.resumeQueuedRuns;
+        yield* worker.drain();
+      }
+      yield* orchestrator.resumeQueuedRuns;
+      yield* worker.drain();
+      assert.lengthOf(offers, queued.length + offersBeforeQuestion);
+      const final = yield* orchestrator.getThreadProjection(threadId);
+      assert.isFalse(final.turnItems.some((item) => item.type === "error"));
+      const message = final.messages.filter((row) => row.id.startsWith("other-session-message"));
+      if (queued.length > 0) {
+        assert.lengthOf(message, queued.length);
+        for (const row of message) {
+          assert.equal(row.createdBy, "agent");
+          assert.equal(row.creationSource, "mcp");
+          assert.equal(row.senderThreadId, ThreadId.make("thread:sender"));
+        }
+      }
+    }).pipe(
+      Effect.provide(
+        ProviderReplayHarness.layerWithRegistry(
+          { name: "claude-automatic-delivery" },
+          ProviderAdapterRegistry.layerSingle(adapter),
+          { runEffectWorker: false },
+        ),
+      ),
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        IdAllocator.layer,
+        McpProviderSessions.layer,
+        NodeServices.layer,
+        NodeCrypto.layer,
+      ),
+    ),
+  ),
+);

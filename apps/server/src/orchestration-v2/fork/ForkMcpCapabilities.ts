@@ -1,5 +1,5 @@
 import {
-  CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS,
+  CROSS_PROVIDER_AGENT_CALLER_DRIVERS,
   CROSS_PROVIDER_AGENT_TOOL_NAMES,
   isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
@@ -28,15 +28,9 @@ const GATED_T3_MCP_TOOLS: Record<ForkMcpCapability, ReadonlyArray<string>> = {
   heartbeat: HEARTBEAT_TOOL_NAMES,
 };
 
-/**
- * The fork bits for one thread's credential.
- *
- * A thread is a root unless it is a subagent child. A child may delegate only when its grant
- * allows orchestration; a child without a grant row (native `delegate_task` before the grant
- * existed, provider-native subagents) may not. Cross-provider agents also need the setting and a
- * Claude or Codex caller; heartbeat needs its project-resolved setting and is never offered to a
- * provider-native subagent thread.
- */
+// fork: subagent children need an orchestration grant; target eligibility alone grants nothing.
+// Agent tools additionally require a Claude/Codex caller and the setting. Provider-native children
+// never receive heartbeat tools.
 export function forkMcpCapabilities(input: {
   readonly thread: Pick<OrchestrationV2AppThread, "lineage" | "creationSource">;
   readonly grantAllowsOrchestration: boolean;
@@ -50,7 +44,7 @@ export function forkMcpCapabilities(input: {
     delegation &&
     input.crossProviderAgentAccess &&
     input.driver !== undefined &&
-    CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS.includes(input.driver);
+    CROSS_PROVIDER_AGENT_CALLER_DRIVERS.includes(input.driver);
   const heartbeat =
     delegation && input.heartbeatAccess && !isProviderNativeSubagentThread(input.thread);
   const granted: Record<ForkMcpCapability, boolean> = {
