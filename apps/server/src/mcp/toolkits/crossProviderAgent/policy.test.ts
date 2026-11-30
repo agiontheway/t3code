@@ -16,6 +16,7 @@ import {
 } from "./policy.ts";
 
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
+const ANTIGRAVITY_DRIVER = ProviderDriverKind.make("antigravity");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const CLAUDE = ProviderInstanceId.make("claudeAgent");
 const CODEX = ProviderInstanceId.make("codex");
@@ -34,6 +35,20 @@ const EFFORT_CAPABILITIES = {
           { id: "high", label: "High", isDefault: true },
           { id: "max", label: "Max" },
         ],
+      },
+    ],
+  },
+  antigravity: {
+    optionDescriptors: [
+      {
+        id: "thought_level",
+        label: "Thinking",
+        type: "select",
+        options: [
+          { id: "low", label: "Low", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+        currentValue: "low",
       },
     ],
   },
@@ -154,6 +169,57 @@ describe("childStateFromTaskStatus", () => {
 });
 
 describe("resolveCrossProviderEffort", () => {
+  const antigravityTarget = {
+    driver: ANTIGRAVITY_DRIVER,
+    model: model("gemini-3.1-pro", EFFORT_CAPABILITIES.antigravity),
+  };
+
+  it.each([
+    {
+      explicit: "high",
+      parentEffort: "max",
+      expected: { selection: { id: "thought_level", value: "high" } },
+    },
+    { explicit: "max", parentEffort: "high", expected: { unsupported: ["low", "high"] } },
+    {
+      explicit: undefined,
+      parentEffort: "high",
+      expected: { selection: { id: "thought_level", value: "high" } },
+    },
+    {
+      explicit: undefined,
+      parentEffort: "max",
+      expected: { selection: { id: "thought_level", value: "low" } },
+    },
+  ])(
+    "resolves Antigravity thought_level: $explicit from parent $parentEffort",
+    ({ explicit, parentEffort, expected }) => {
+      assert.deepEqual(
+        resolveCrossProviderEffort({
+          explicit,
+          parent: claudeParent(parentEffort),
+          target: antigravityTarget,
+        }),
+        expected,
+      );
+    },
+  );
+
+  it("does not invent effort levels for an Antigravity model without thought_level", () => {
+    const target = {
+      driver: ANTIGRAVITY_DRIVER,
+      model: model("gemini-4-neon", { optionDescriptors: [] }),
+    };
+    assert.deepEqual(
+      resolveCrossProviderEffort({ explicit: undefined, parent: claudeParent("high"), target }),
+      { selection: undefined },
+    );
+    assert.deepEqual(
+      resolveCrossProviderEffort({ explicit: "high", parent: claudeParent(), target }),
+      { unsupported: [] },
+    );
+  });
+
   const codexTarget = { driver: CODEX_DRIVER, model: codexModel };
 
   it("stores an explicit effort under the target driver's option id", () => {

@@ -29,6 +29,7 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
+import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -73,6 +74,7 @@ const CLAUDE = ProviderInstanceId.make("claudeAgent");
 const CODEX = ProviderInstanceId.make("codex");
 const CODEX_WORK = ProviderInstanceId.make("codex-work");
 const CODEX_API_KEY = ProviderInstanceId.make("codex-openrouter");
+const ANTIGRAVITY = ProviderInstanceId.make("antigravity");
 const CURSOR = ProviderInstanceId.make("cursor");
 const PROJECT_ID = ProjectId.make("project:xp-agent");
 const ROOT = ThreadId.make("thread:xp-root");
@@ -96,6 +98,20 @@ const EFFORT_CAPABILITIES: Record<string, ModelCapabilities> = {
           { id: "high", label: "High", isDefault: true },
           { id: "max", label: "Max" },
         ],
+      },
+    ],
+  },
+  antigravity: {
+    optionDescriptors: [
+      {
+        id: "thought_level",
+        label: "Thinking",
+        type: "select",
+        options: [
+          { id: "low", label: "Low", isDefault: true },
+          { id: "high", label: "High" },
+        ],
+        currentValue: "low",
       },
     ],
   },
@@ -136,7 +152,8 @@ const provider = (
     slug,
     name: slug.toUpperCase(),
     isCustom: false,
-    capabilities: EFFORT_CAPABILITIES[driver] ?? null,
+    capabilities:
+      slug === "gemini-4-neon" ? { optionDescriptors: [] } : (EFFORT_CAPABILITIES[driver] ?? null),
   })),
   slashCommands: [],
   skills: [],
@@ -153,12 +170,14 @@ const DEFAULT_PROVIDERS: ReadonlyArray<ServerProvider> = [
     models: [{ slug: "glm-5.3-flash", name: "GLM", isCustom: false, capabilities: null }],
   }),
   provider(CURSOR, "cursor", ["composer-1"]),
+  provider(ANTIGRAVITY, "antigravity", ["gemini-3.1-pro", "gemini-4-neon"]),
 ];
 
 /** What a scripted child turn answers, and an optional gate it waits on before answering. */
 interface TurnScript {
   readonly responses: Map<string, string>;
   readonly gates: Map<string, Deferred.Deferred<void>>;
+  readonly sessionSelections: Map<ThreadId, ModelSelection>;
 }
 
 function unsupported(driver: ProviderDriverKind, detail: string) {
@@ -182,6 +201,7 @@ function scriptedAdapter(input: {
     planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" }),
     openSession: (sessionInput) =>
       Effect.gen(function* () {
+        input.script.sessionSelections.set(sessionInput.threadId, sessionInput.modelSelection);
         const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
@@ -414,16 +434,18 @@ const makeLayer = (input: {
   const providers = input.providers ?? DEFAULT_PROVIDERS;
   const layerRegistry = ProviderAdapterRegistry.layerFromAdapters(
     providers
-      .filter((candidate) => ["claudeAgent", "codex"].includes(candidate.driver))
+      .filter((candidate) => ["claudeAgent", "codex", "antigravity"].includes(candidate.driver))
       .filter((candidate) => candidate.instanceId !== CODEX_WORK)
       .map((candidate) =>
         scriptedAdapter({
           instanceId: candidate.instanceId,
           driver: candidate.driver,
           capabilities:
-            candidate.driver === "codex"
-              ? CodexProviderCapabilitiesV2
-              : ClaudeProviderCapabilitiesV2,
+            candidate.driver === "antigravity"
+              ? AcpProviderCapabilitiesV2
+              : candidate.driver === "codex"
+                ? CodexProviderCapabilitiesV2
+                : ClaudeProviderCapabilitiesV2,
           script: input.script,
         }),
       ),
@@ -434,6 +456,7 @@ const makeLayer = (input: {
     providerInstances: {
       [CODEX_WORK]: { driver: ProviderDriverKind.make("codex") },
       [CODEX_API_KEY]: { driver: ProviderDriverKind.make("codex") },
+      [ANTIGRAVITY]: { driver: ProviderDriverKind.make("antigravity"), enabled: true },
     },
     ...input.settings,
   });
@@ -518,7 +541,11 @@ const withEnvironment = <A, E>(
   Effect.scoped(
     Effect.gen(function* () {
       const cwd = yield* checkpointWorkspace("cross-provider-agent-toolkit");
-      const script: TurnScript = { responses: new Map(), gates: new Map() };
+      const script: TurnScript = {
+        responses: new Map(),
+        gates: new Map(),
+        sessionSelections: new Map(),
+      };
       return yield* body(script, cwd).pipe(Effect.provide(makeLayer({ cwd, script, ...options })));
     }),
   );
@@ -657,6 +684,7 @@ describe("cross-provider agent toolkit", () => {
             [CLAUDE, true],
             [CODEX, false],
             [CODEX_API_KEY, false],
+            [ANTIGRAVITY, false],
           ],
         );
         assert.deepStrictEqual(
@@ -665,6 +693,25 @@ describe("cross-provider agent toolkit", () => {
         );
         assert.strictEqual(output.routes[1]?.driver, "codex");
         assert.strictEqual(output.routes[1]?.displayName, "codex display");
+        assert.deepStrictEqual(output.routes[0]?.models[0]?.effortLevels, [
+          "low",
+          "medium",
+          "high",
+          "max",
+        ]);
+        assert.deepStrictEqual(output.routes[1]?.models[0]?.effortLevels, [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+        ]);
+        assert.deepStrictEqual(
+          output.routes.find((route) => route.providerInstanceId === ANTIGRAVITY)?.models,
+          [
+            { slug: "gemini-3.1-pro", name: "GEMINI-3.1-PRO", effortLevels: ["low", "high"] },
+            { slug: "gemini-4-neon", name: "GEMINI-4-NEON", effortLevels: [] },
+          ],
+        );
         assert.strictEqual(output.maxDepth, 2);
         assert.strictEqual(output.callerDepth, 0);
         // An API-key instance is spawnable; only an explicit sign-out excludes one.
@@ -702,6 +749,14 @@ describe("cross-provider agent toolkit", () => {
           );
           failedWith(
             yield* callTool(root, "agent_spawn", {
+              providerInstanceId: ANTIGRAVITY,
+              model: "gemini-3.1-pro",
+              prompt: "not an explicit route",
+            }),
+            "route_not_eligible",
+          );
+          failedWith(
+            yield* callTool(root, "agent_spawn", {
               providerInstanceId: CODEX,
               model: "gpt-5.6-sol",
               prompt: "not on the allowlist",
@@ -710,6 +765,176 @@ describe("cross-provider agent toolkit", () => {
           );
         }),
     ),
+  );
+
+  it.live.each([
+    { enabled: false },
+    { installed: false },
+    { auth: { status: "unauthenticated" as const } },
+  ])("catalog excludes an unavailable Antigravity instance: %j", (overrides) =>
+    withEnvironment(
+      {
+        providers: DEFAULT_PROVIDERS.map((entry) =>
+          entry.instanceId === ANTIGRAVITY ? { ...entry, ...overrides } : entry,
+        ),
+      },
+      (_script, cwd) =>
+        Effect.gen(function* () {
+          const root = yield* seedRoot(cwd);
+          const output = succeeded<CrossProviderAgentCatalogOutput>(
+            yield* callTool(root, "agent_catalog", {}),
+          );
+          assert.isFalse(output.routes.some((route) => route.providerInstanceId === ANTIGRAVITY));
+          failedWith(
+            yield* callTool(root, "agent_spawn", {
+              providerInstanceId: ANTIGRAVITY,
+              model: "gemini-3.1-pro",
+              prompt: "unavailable",
+            }),
+            overrides.enabled === false
+              ? "instance_disabled"
+              : overrides.installed === false
+                ? "route_not_eligible"
+                : "instance_unauthenticated",
+          );
+        }),
+    ),
+  );
+
+  it.live("Antigravity routes enforce exact model ids and explicit model allowlists", () =>
+    withEnvironment(
+      {
+        settings: {
+          crossProviderAgentRoutes: {
+            [ANTIGRAVITY]: { enabled: true, models: ["gemini-4-neon"] },
+          },
+        },
+      },
+      (_script, cwd) =>
+        Effect.gen(function* () {
+          const root = yield* seedRoot(cwd);
+          const catalog = succeeded<CrossProviderAgentCatalogOutput>(
+            yield* callTool(root, "agent_catalog", {}),
+          );
+          assert.deepStrictEqual(
+            catalog.routes.map((route) => [
+              route.providerInstanceId,
+              route.models.map((entry) => entry.slug),
+            ]),
+            [[ANTIGRAVITY, ["gemini-4-neon"]]],
+          );
+          for (const model of ["gemini-3.1-pro", "Gemini 4 Neon"]) {
+            failedWith(
+              yield* callTool(root, "agent_spawn", {
+                providerInstanceId: ANTIGRAVITY,
+                model,
+                prompt: "not offered",
+              }),
+              "model_not_offered",
+            );
+          }
+          yield* spawn(root, {
+            providerInstanceId: ANTIGRAVITY,
+            model: "gemini-4-neon",
+            prompt: "allowed",
+          });
+        }),
+    ),
+  );
+
+  it.live("Antigravity remains a target only and cannot be granted orchestration", () =>
+    withEnvironment({}, (_script, cwd) =>
+      Effect.gen(function* () {
+        const root = yield* seedRoot(cwd);
+        const rejected = failedWith(
+          yield* callTool(root, "agent_spawn", {
+            providerInstanceId: ANTIGRAVITY,
+            model: "gemini-3.1-pro",
+            prompt: "delegate further",
+            allowOrchestration: true,
+          }),
+          "invalid_input",
+        );
+        assert.include(rejected.error.message, "cannot receive orchestration tools");
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        assert.deepStrictEqual((yield* orchestrator.getThreadProjection(ROOT)).subagents, []);
+        const antigravityCaller = yield* seedRoot(cwd, {
+          threadId: ThreadId.make("thread:xp-antigravity-caller"),
+          modelSelection: { instanceId: ANTIGRAVITY, model: "gemini-3.1-pro" },
+        });
+        const callerError = failedWith(
+          yield* callTool(antigravityCaller, "agent_catalog", {}),
+          "unsupported_caller",
+        );
+        assert.strictEqual(
+          callerError.error.message,
+          "Only Claude and Codex threads can use cross-provider agent tools.",
+        );
+        failedWith(
+          yield* callTool(antigravityCaller, "agent_spawn", {
+            providerInstanceId: CODEX,
+            model: "gpt-5.6-sol",
+            prompt: "cannot call",
+          }),
+          "unsupported_caller",
+        );
+      }),
+    ),
+  );
+
+  it.live(
+    "Antigravity spawn passes explicit, inherited and default thought_level through native delegation",
+    () =>
+      withEnvironment({}, (_script, cwd) =>
+        Effect.gen(function* () {
+          const root = yield* seedRoot(cwd);
+          const target = { providerInstanceId: ANTIGRAVITY, model: "gemini-3.1-pro" };
+          const explicit = yield* spawn(root, {
+            ...target,
+            prompt: "explicit high",
+            effort: "high",
+            allowOrchestration: false,
+          });
+          assert.deepStrictEqual((yield* childShell(explicit.childId)).modelSelection.options, [
+            { id: "thought_level", value: "high" },
+          ]);
+          for (const parentEffort of ["high", "max"]) {
+            const parent = yield* seedRoot(cwd, {
+              threadId: ThreadId.make(`thread:xp-antigravity-${parentEffort}`),
+              modelSelection: {
+                instanceId: CLAUDE,
+                model: "claude-fable-5-1",
+                options: [{ id: "effort", value: parentEffort }],
+              },
+            });
+            const child = yield* spawn(parent, { ...target, prompt: `inherit ${parentEffort}` });
+            assert.deepStrictEqual((yield* childShell(child.childId)).modelSelection.options, [
+              { id: "thought_level", value: parentEffort === "high" ? "high" : "low" },
+            ]);
+          }
+          const unsupported = failedWith(
+            yield* callTool(root, "agent_spawn", {
+              ...target,
+              prompt: "unsupported",
+              effort: "max",
+            }),
+            "invalid_input",
+          );
+          assert.include(unsupported.error.message, "offered: low, high");
+          const plainTarget = { providerInstanceId: ANTIGRAVITY, model: "gemini-4-neon" };
+          const plain = yield* spawn(root, { ...plainTarget, prompt: "no effort" });
+          assert.isUndefined((yield* childShell(plain.childId)).modelSelection.options);
+          const noEffort = failedWith(
+            yield* callTool(root, "agent_spawn", {
+              ...plainTarget,
+              prompt: "unoffered effort",
+              effort: "high",
+            }),
+            "invalid_input",
+          );
+          assert.include(noEffort.error.message, "has no effort setting; omit effort");
+        }),
+      ),
   );
 
   // fork: every supported harness, including a Codex proxy, can target its own instance.
@@ -804,16 +1029,19 @@ describe("cross-provider agent toolkit", () => {
       ),
   );
 
-  it.live(
-    "spawn creates an owned native child with the fork shape, grant and inherited effort",
-    () =>
+  it.live.each([
+    { instanceId: CODEX, model: "gpt-5.6-sol", optionId: "reasoningEffort" },
+    { instanceId: ANTIGRAVITY, model: "gemini-3.1-pro", optionId: "thought_level" },
+  ])(
+    "spawn creates an owned native $instanceId child with the fork shape, grant and inherited effort",
+    ({ instanceId, model, optionId }) =>
       withEnvironment({}, (script, cwd) =>
         Effect.gen(function* () {
           const root = yield* seedRoot(cwd);
           script.responses.set("Review the risks.", "risk report");
           const handle = yield* spawn(root, {
-            providerInstanceId: CODEX,
-            model: "gpt-5.6-sol",
+            providerInstanceId: instanceId,
+            model,
             prompt: "Review the risks.",
             title: "Risk review",
           });
@@ -824,8 +1052,8 @@ describe("cross-provider agent toolkit", () => {
             "status",
             "taskId",
           ]);
-          assert.strictEqual(handle.providerInstanceId, CODEX);
-          assert.strictEqual(handle.model, "gpt-5.6-sol");
+          assert.strictEqual(handle.providerInstanceId, instanceId);
+          assert.strictEqual(handle.model, model);
           assert.strictEqual(handle.status, "running");
 
           const child = yield* childShell(handle.childId);
@@ -837,12 +1065,11 @@ describe("cross-provider agent toolkit", () => {
           assert.strictEqual(child.title, "Risk review");
           assert.strictEqual(child.projectId, PROJECT_ID);
           assert.strictEqual(child.runtimeMode, "full-access");
-          // No explicit effort: the Claude parent's default (high) is offered by the Codex
-          // target, so the child inherits it under Codex's option id.
+          // fork: the parent default is inherited under the target driver's option id.
           assert.deepStrictEqual(child.modelSelection, {
-            instanceId: CODEX,
-            model: "gpt-5.6-sol",
-            options: [{ id: "reasoningEffort", value: "high" }],
+            instanceId,
+            model,
+            options: [{ id: optionId, value: "high" }],
           });
           const grants = yield* DelegationGrants.DelegationGrants;
           const grant = yield* grants.read(ThreadId.make(handle.childId));
@@ -854,6 +1081,10 @@ describe("cross-provider agent toolkit", () => {
           });
 
           const settled = yield* waitFor(root, { childIds: [handle.childId] });
+          assert.deepStrictEqual(
+            script.sessionSelections.get(ThreadId.make(handle.childId)),
+            child.modelSelection,
+          );
           assert.deepStrictEqual(settled.children, [
             {
               childId: handle.childId,
@@ -866,8 +1097,8 @@ describe("cross-provider agent toolkit", () => {
           ]);
           // Without a title the child is named after the prompt's start.
           const untitled = yield* spawn(root, {
-            providerInstanceId: CODEX,
-            model: "gpt-5.6-sol",
+            providerInstanceId: instanceId,
+            model,
             prompt:
               "  Summarize   the\nfindings for the release notes and flag anything that needs a migration.",
           });
@@ -1137,7 +1368,10 @@ describe("cross-provider agent toolkit", () => {
     ),
   );
 
-  it.live("follow-up and interrupt respect the child's lifecycle", () =>
+  it.live.each([
+    { providerInstanceId: CODEX, model: "gpt-5.6-sol" },
+    { providerInstanceId: ANTIGRAVITY, model: "gemini-3.1-pro" },
+  ])("follow-up and interrupt respect the $providerInstanceId child's lifecycle", (target) =>
     withEnvironment({}, (script, cwd) =>
       Effect.gen(function* () {
         const root = yield* seedRoot(cwd);
@@ -1146,8 +1380,7 @@ describe("cross-provider agent toolkit", () => {
         script.gates.set(prompt, gate);
         script.responses.set(prompt, "first answer");
         const handle = yield* spawn(root, {
-          providerInstanceId: CODEX,
-          model: "gpt-5.6-sol",
+          ...target,
           prompt,
         });
         const childId = handle.childId;
@@ -1433,9 +1666,15 @@ const payloadsOf = (message: OrchestrationV2ConversationMessage) =>
 const SOL = { providerInstanceId: CODEX, model: "gpt-5.6-sol" };
 
 describe("automatic result delivery in the parent wake", () => {
-  it.live.each(["completed", "error", "interrupted"] as const)(
-    "delivers %s child output without an explicit wait",
-    (outcome) =>
+  it.live.each([
+    ...(["completed", "error", "interrupted"] as const).map((outcome) => ({
+      outcome,
+      target: SOL,
+    })),
+    { outcome: "completed", target: { providerInstanceId: ANTIGRAVITY, model: "gemini-3.1-pro" } },
+  ])(
+    "delivers $outcome $target.providerInstanceId child output without an explicit wait",
+    ({ outcome, target }) =>
       withEnvironment({ deliverWakes: true }, (script, cwd) =>
         Effect.gen(function* () {
           const root = yield* seedRoot(cwd);
@@ -1446,7 +1685,7 @@ describe("automatic result delivery in the parent wake", () => {
                 ? `${FAIL} break the build`
                 : `${KEEP_RUNNING} until stopped`;
           script.responses.set(prompt, "final output");
-          const handle = yield* spawn(root, { ...SOL, prompt });
+          const handle = yield* spawn(root, { ...target, prompt });
           if (outcome === "interrupted") {
             yield* waitUntilRunning(ThreadId.make(handle.childId));
             succeeded(yield* callTool(root, "agent_interrupt", { childId: handle.childId }));

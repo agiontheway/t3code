@@ -95,6 +95,17 @@ function effortDescriptor(model: ServerProviderModel | undefined, optionId: stri
   return descriptor?.type === "select" ? descriptor : undefined;
 }
 
+export function crossProviderAgentEffortLevels(
+  driver: ProviderDriverKind,
+  model: ServerProviderModel,
+): ReadonlyArray<string> {
+  return (
+    effortDescriptor(model, crossProviderAgentEffortOptionId(driver))?.options.map(
+      (choice) => choice.id,
+    ) ?? []
+  );
+}
+
 /** A thread's effective effort: its explicit selection resolved against its model's choices, else the model default. */
 export function effectiveThreadEffort(input: {
   readonly driver: ProviderDriverKind;

@@ -1,5 +1,5 @@
 import {
-  CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS,
+  CROSS_PROVIDER_AGENT_TARGET_DRIVERS,
   isProviderAvailable,
   type CrossProviderAgentRoutes,
   type ProviderInstanceId,
@@ -26,7 +26,7 @@ export interface CrossProviderAgentResolvedRoute {
  */
 function isCrossProviderAgentCandidate(provider: ServerProvider): boolean {
   return (
-    CROSS_PROVIDER_AGENT_SUPPORTED_DRIVERS.includes(provider.driver) &&
+    CROSS_PROVIDER_AGENT_TARGET_DRIVERS.includes(provider.driver) &&
     isProviderAvailable(provider) &&
     provider.enabled &&
     provider.installed &&
