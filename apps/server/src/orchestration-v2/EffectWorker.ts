@@ -292,6 +292,9 @@ export const layerExecutor: Layer.Layer<
                 providerSessionId: request.providerSessionId,
                 providerThreadId: request.providerThreadId,
                 providerTurnId: request.providerTurnId,
+                ...(request.externalSendStop === undefined && request.externalSend !== true
+                  ? {}
+                  : { externalSend: true as const }), // fork: Durable provenance.
                 ...(request.subagent === undefined
                   ? {}
                   : {
@@ -330,6 +333,9 @@ export const layerExecutor: Layer.Layer<
                   unresponsive
                     ? threads.dispatch({
                         type: "thread.interrupt.unresponsive",
+                        ...(request.externalSendStop === undefined
+                          ? {}
+                          : { externalSendStop: request.externalSendStop }),
                         commandId: CommandId.make(`${effect.id}:unresponsive`),
                         threadId: effect.threadId,
                         providerThreadId: request.providerThreadId,
@@ -339,6 +345,9 @@ export const layerExecutor: Layer.Layer<
                       ? Effect.void
                       : threads.dispatch({
                           type: "thread.background-work.settle",
+                          ...(request.externalSendStop === undefined
+                            ? {}
+                            : { externalSendStop: request.externalSendStop }),
                           commandId: CommandId.make(`${effect.id}:background-work-settled`),
                           ...(request.subagent === undefined || outcome === undefined
                             ? {}
@@ -353,6 +362,12 @@ export const layerExecutor: Layer.Layer<
                           providerThreadId: request.providerThreadId,
                           providerTurnId: request.providerTurnId,
                         }),
+                ),
+                // fork: The queued message already exists. Do not settle or duplicate it on decline.
+                Effect.catchIf(
+                  (cause) =>
+                    cause._tag === "ProviderTurnControlError" && cause.interruptDeclined === true,
+                  () => Effect.void,
                 ),
                 Effect.mapError(
                   (cause) =>

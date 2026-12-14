@@ -1068,12 +1068,14 @@ const make = Effect.gen(function* () {
     // restart as the next turn. Read from this command's own events, so a replay agrees.
     const restartedAsNextTurn =
       mode === "restart" &&
-      dispatched.storedEvents.some(
-        ({ event }) =>
-          event.type === "turn-item.updated" &&
-          event.payload.type === "run_interrupt_request" &&
-          event.payload.runId !== run.id,
-      );
+      // fork: A conditional external interrupt has no Stop marker before adapter admission.
+      (dispatched.externalSendInterrupt === true ||
+        dispatched.storedEvents.some(
+          ({ event }) =>
+            event.type === "turn-item.updated" &&
+            event.payload.type === "run_interrupt_request" &&
+            event.payload.runId !== run.id,
+        ));
     const delivery: ThreadManagementSendResult["delivery"] = restartedAsNextTurn
       ? "restarted"
       : turnItem === null || turnItem.inputIntent === "queued_turn"

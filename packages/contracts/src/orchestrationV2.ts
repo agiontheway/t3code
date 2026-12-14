@@ -4485,6 +4485,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    // fork: An admitted external interrupt still needs its Stop marker on timeout.
+    externalSendStop: Schema.optional(Schema.Struct({ runId: RunId, reason: Schema.String })),
   }),
   Schema.Struct({
     type: Schema.Literal("thread.background-work.settle"),
@@ -4492,6 +4494,8 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
+    // fork: Finalize an admitted external interrupt without interrupting the provider twice.
+    externalSendStop: Schema.optional(Schema.Struct({ runId: RunId, reason: Schema.String })),
     /** Replaces the Stop's own reason on the result, as Force stop does. */
     reason: Schema.optional(Schema.String),
     subagent: Schema.optional(

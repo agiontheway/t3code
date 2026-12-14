@@ -113,34 +113,39 @@ describe("Spec: Steering & Completion Races", () => {
   );
 
   // fork: Question deferral applies to external restarts, preserving explicit owner controls.
-  it.effect.each(["owner restart", "owner stop", "external restart without question"] as const)(
-    "still interrupts Claude for %s",
-    (scenario) => {
-      const claudeStory = Story.make({
-        name: "claude-question-owner-controls",
-        defaultModel: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test" },
-        providers: {
-          claudeAgent: {
-            driver: "claudeAgent",
-            capabilities: {
-              turns: {
-                supportsInterrupt: true,
-                supportsQueuedMessages: true,
-                supportsSteeringByInterruptRestart: false,
-              },
+  it.effect.each([
+    "owner restart",
+    "owner stop",
+    "owner goal",
+    "external restart without question",
+  ] as const)("still interrupts Claude for %s", (scenario) => {
+    const claudeStory = Story.make({
+      name: "claude-question-owner-controls",
+      defaultModel: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test" },
+      providers: {
+        claudeAgent: {
+          driver: "claudeAgent",
+          capabilities: {
+            turns: {
+              supportsInterrupt: true,
+              supportsQueuedMessages: true,
+              supportsSteeringByInterruptRestart: false,
             },
           },
         },
-      });
-      const t1 = Thread.ref("claude-restart-controls");
-      return claudeStory(
-        Story.runningTurn(t1, "first"),
-        ...(scenario === "external restart without question"
-          ? []
-          : [Story.emit(Provider.userInputRequest(t1, { id: "question:owner-controls" }))]),
-        Story.when(
-          scenario === "owner stop"
-            ? Thread.stop(t1)
+      },
+    });
+    const t1 = Thread.ref("claude-restart-controls");
+    return claudeStory(
+      Story.runningTurn(t1, "first"),
+      ...(scenario === "external restart without question"
+        ? []
+        : [Story.emit(Provider.userInputRequest(t1, { id: "question:owner-controls" }))]),
+      Story.when(
+        scenario === "owner stop"
+          ? Thread.stop(t1)
+          : scenario === "owner goal"
+            ? Thread.steer(t1, "/goal ship it")
             : Thread.restart(
                 t1,
                 "second",
@@ -148,14 +153,54 @@ describe("Spec: Steering & Completion Races", () => {
                   ? { createdBy: "agent", creationSource: "mcp" }
                   : {},
               ),
-        ),
-        Story.turnInterrupts(t1),
-        ...(scenario === "owner stop"
-          ? [Story.runs(t1, ["interrupted"])]
-          : [Story.turnStarts(t1, /second/), Story.runs(t1, ["interrupted", "running"])]),
-      );
-    },
-  );
+      ),
+      Story.turnInterrupts(t1),
+      ...(scenario === "owner stop"
+        ? [Story.runs(t1, ["interrupted"])]
+        : [
+            Story.turnStarts(t1, scenario === "owner goal" ? /goal ship it/ : /second/),
+            Story.runs(t1, ["interrupted", "running"]),
+          ]),
+    );
+  });
+
+  // fork: The review reproduction must queue native goals before they create any stop intent.
+  it.effect("queues an external Claude goal steer behind its live question", () => {
+    const claudeStory = Story.make({
+      name: "claude-external-goal-question",
+      defaultModel: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test" },
+      providers: {
+        claudeAgent: {
+          driver: "claudeAgent",
+          capabilities: {
+            turns: {
+              supportsInterrupt: true,
+              supportsQueuedMessages: true,
+              supportsSteeringByInterruptRestart: false,
+            },
+          },
+        },
+      },
+    });
+    const t1 = Thread.ref("claude-external-goal");
+    return claudeStory(
+      Story.runningTurn(t1, "first"),
+      Story.emit(Provider.userInputRequest(t1, { id: "question:goal" })),
+      Story.when(Thread.steer(t1, "/goal ship it", { createdBy: "agent", creationSource: "mcp" })),
+      Story.runs(t1, ["running", "queued"]),
+      Story.projection(t1, (p) => {
+        assert.isFalse(p.turnItems.some((item) => item.type === "run_interrupt_request"));
+        assert.equal(p.runtimeRequests[0]?.status, "pending");
+      }),
+      Story.when(Thread.respond(t1, "question:goal", { answers: { target: "Staging" } })),
+      Story.call(Provider.respondToRuntimeRequest, { threadId: t1 }),
+      Story.succeed(Provider.respondToRuntimeRequest),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.turnStarts(t1, /goal ship it/),
+      Story.emit(Provider.turnCompleted(t1)),
+      Story.runs(t1, ["completed", "completed"]),
+    );
+  });
 
   it.effect("drains queued messages in FIFO order after each turn completes", () => {
     const t1 = Thread.ref("fifo-queue");

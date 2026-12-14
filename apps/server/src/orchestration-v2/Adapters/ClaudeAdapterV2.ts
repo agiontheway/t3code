@@ -16293,6 +16293,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
         const interruptTurn = Effect.fn("ClaudeAdapterV2.interruptTurn")(
           function* (turnInput: ProviderAdapter.ProviderAdapterV2InterruptInput) {
+            // fork: Registration and provider admission share the same lock, closing the outbox race.
+            if (turnInput.externalSend === true) {
+              for (const pending of Ref.getUnsafe(pendingRuntimeRequests).values()) {
+                if (
+                  pending.type === "user_input" &&
+                  pending.providerTurnId === turnInput.providerTurnId &&
+                  !Deferred.isDoneUnsafe(pending.answers)
+                ) {
+                  return yield* new ProviderAdapter.ProviderAdapterInterruptDeclinedError({
+                    driver: CLAUDE_PROVIDER,
+                    providerThreadId: turnInput.providerThread.id,
+                    providerTurnId: turnInput.providerTurnId,
+                  });
+                }
+              }
+            }
             const existing = yield* Ref.get(queryContext);
             const currentTurn = yield* Ref.get(activeTurn);
             const requestedNativeThreadId =
@@ -16371,8 +16387,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           },
           (effect, turnInput) =>
             effect.pipe(
+              // fork: Owner Stop/restart bypass this admission lock and question guard.
+              (effect) =>
+                turnInput.externalSend === true
+                  ? effect.pipe(questionSteerLock.withPermits(1))
+                  : effect,
               Effect.mapError((cause) =>
-                cause._tag === "ProviderAdapterInterruptTimeoutError"
+                cause._tag === "ProviderAdapterInterruptTimeoutError" ||
+                cause._tag === "ProviderAdapterInterruptDeclinedError"
                   ? cause
                   : new ProviderAdapter.ProviderAdapterInterruptError({
                       driver: CLAUDE_PROVIDER,

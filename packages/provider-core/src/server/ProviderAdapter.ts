@@ -453,6 +453,16 @@ export class ProviderAdapterSteerRunError extends Schema.TaggedError<ProviderAda
   }
 }
 
+// fork: An external replacement waits rather than withdrawing a live question.
+export class ProviderAdapterInterruptDeclinedError extends Schema.TaggedError<ProviderAdapterInterruptDeclinedError>()(
+  "ProviderAdapterInterruptDeclinedError",
+  {
+    driver: ProviderDriverKind,
+    providerThreadId: ProviderThreadId,
+    providerTurnId: ProviderTurnId,
+  },
+) {}
+
 export class ProviderAdapterInterruptError extends Schema.TaggedError<ProviderAdapterInterruptError>()(
   "ProviderAdapterInterruptError",
   {
@@ -558,6 +568,7 @@ export const ProviderAdapterV2Error = Schema.Union([
   ProviderAdapterSteerRunUnsupportedError,
   ProviderAdapterSteerRunError,
   ProviderAdapterSteerDeclinedError,
+  ProviderAdapterInterruptDeclinedError, // fork: Preserve question-aware interrupt declines.
   ProviderAdapterInterruptError,
   ProviderAdapterInterruptTimeoutError,
   ProviderAdapterRuntimeRequestResponseError,
@@ -656,6 +667,7 @@ export interface ProviderAdapterV2InterruptInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly providerTurnId: ProviderTurnId;
   readonly requestRuntimeRestart?: boolean;
+  readonly externalSend?: true; // fork: Owner interrupts remain unconditional.
 }
 
 export interface ProviderAdapterV2RuntimeRequestResponseInput {

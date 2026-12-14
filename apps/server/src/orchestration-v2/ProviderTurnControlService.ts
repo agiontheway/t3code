@@ -35,6 +35,7 @@ export class ProviderTurnControlError extends Schema.TaggedError<ProviderTurnCon
     providerTurnId: ProviderTurnId,
     turnCompleted: Schema.optional(Schema.Boolean),
     steerDeclined: Schema.optional(Schema.Boolean),
+    interruptDeclined: Schema.optional(Schema.Boolean), // fork: Leave the original run running.
     /** The provider never confirmed the stop; Force stop is the way out. */
     unresponsive: Schema.optional(Schema.Boolean),
     cause: Schema.optional(Schema.Defect()),
@@ -45,6 +46,7 @@ const isProviderTurnControlError = Schema.is(ProviderTurnControlError);
 
 export interface ProviderTurnControlServiceV2Shape {
   readonly interrupt: (input: {
+    readonly externalSend?: true; // fork: Guard external replacement at the adapter boundary.
     readonly subagent?: {
       readonly id: NodeId;
       readonly nativeTaskId: string;
@@ -311,9 +313,21 @@ export const layer: Layer.Layer<
               providerThread: loaded.providerThread,
               providerTurnId: loaded.providerTurn.id,
               requestRuntimeRestart: true,
+              ...(input.externalSend === true ? { externalSend: true as const } : {}),
             })
             .pipe(
               Effect.catchTags({
+                // fork: A decline is successful deferral, never a provider-stop confirmation.
+                ProviderAdapterInterruptDeclinedError: (cause) =>
+                  Effect.fail(
+                    new ProviderTurnControlError({
+                      threadId: input.threadId,
+                      operation: "interrupt",
+                      providerTurnId: input.providerTurnId,
+                      interruptDeclined: true,
+                      cause,
+                    }),
+                  ),
                 ProviderAdapterInterruptTimeoutError: (cause) =>
                   Effect.fail(
                     new ProviderTurnControlError({

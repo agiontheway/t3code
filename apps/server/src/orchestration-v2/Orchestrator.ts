@@ -476,8 +476,42 @@ export const OrchestratorV2Error = Schema.Union([
 ]);
 export type OrchestratorV2Error = typeof OrchestratorV2Error.Type;
 
+// fork: Only the owner's direct composer controls may withdraw a Claude question.
+const isExternalSend = (
+  message: Pick<
+    OrchestrationV2ConversationMessage,
+    "createdBy" | "creationSource" | "senderThreadId" | "scheduledTaskId"
+  >,
+) =>
+  !(
+    message.createdBy === "user" &&
+    (message.creationSource === "web" || message.creationSource === "mobile") &&
+    message.senderThreadId === undefined &&
+    message.scheduledTaskId === undefined
+  );
+
+const runHasClaudeQuestion = (
+  projection: Pick<OrchestrationV2ThreadProjection, "runs" | "providerTurns" | "runtimeRequests">,
+  targetRunId: RunId,
+) => {
+  const target = projection.runs.find((run) => run.id === targetRunId);
+  return (
+    liveQuestionRequestIds({
+      runtimeRequests: projection.runtimeRequests,
+      providerTurns: projection.providerTurns.filter(
+        (turn) =>
+          turn.runAttemptId === target?.activeAttemptId &&
+          turn.status === "running" &&
+          turn.nativeTurnRef?.driver === "claudeAgent",
+      ),
+    }).length > 0
+  );
+};
+
 type RunInterruptCommand = Extract<OrchestrationV2Command, { readonly type: "run.interrupt" }> & {
   readonly allowAlreadySettled?: true;
+  readonly externalSend?: true; // fork: Carry external causation to the outbox.
+  readonly interruptConfirmed?: true; // fork: Apply bookkeeping after adapter admission.
 };
 type DispatchCommand =
   | Exclude<OrchestrationV2ServerCommand, { readonly type: "run.interrupt" }>
@@ -488,6 +522,7 @@ export interface OrchestratorV2DispatchResult {
   readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
   /** The command id was already accepted; analytics skip it. */
   readonly replayed?: true;
+  readonly externalSendInterrupt?: true; // fork: Preserve restart send receipts before admission.
 }
 
 export interface OrchestratorV2Shape {
@@ -8660,37 +8695,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
-    // fork: Question ingestion shares this dispatch lock. Recheck external restarts
-    // before they can create a queued stop, including questions opened after preflight.
-    const waitsForClaudeQuestion = (targetRunId: RunId) => {
-      if (
-        command.createdBy === "user" &&
-        (command.creationSource === "web" || command.creationSource === "mobile") &&
-        command.senderThreadId === undefined &&
-        command.scheduledTaskId === undefined
-      ) {
-        return false;
-      }
-      const target = projection.runs.find((run) => run.id === targetRunId);
-      const turns = projection.providerTurns.filter(
-        (turn) =>
-          turn.runAttemptId === target?.activeAttemptId &&
-          turn.status === "running" &&
-          turn.nativeTurnRef?.driver === "claudeAgent",
-      );
-      return (
-        liveQuestionRequestIds({
-          runtimeRequests: projection.runtimeRequests,
-          providerTurns: turns,
-        }).length > 0
-      );
-    };
-    if (
-      dispatchMode.type === "restart_active" &&
-      waitsForClaudeQuestion(dispatchMode.targetRunId)
-    ) {
-      dispatchMode = { type: "queue_after_active" };
-    }
     let queuedRunStop:
       | { readonly runId: RunId; readonly reason: string; readonly skipsHeldQueue?: true }
       | undefined;
@@ -8886,8 +8890,18 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
-    // fork: Completion wakes promoted to steering must also wait for a live Claude question.
-    if (dispatchMode.type === "steer_active" && waitsForClaudeQuestion(dispatchMode.targetRunId)) {
+    // fork: Gate every stop-producing conversion centrally, after native goals/restarts and wake promotion.
+    const questionTarget =
+      queuedRunStop?.runId ??
+      (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active"
+        ? dispatchMode.targetRunId
+        : undefined);
+    if (
+      questionTarget !== undefined &&
+      isExternalSend(command) &&
+      runHasClaudeQuestion(projection, questionTarget)
+    ) {
+      queuedRunStop = undefined;
       dispatchMode = { type: "queue_after_active" };
     }
     const notification =
@@ -15384,7 +15398,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         { readonly type: "thread.interrupt.unresponsive" }
       >,
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+      effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      // fork: Admission happened even if provider confirmation timed out; retain Force stop.
+      if (command.externalSendStop !== undefined) {
+        yield* dispatchRunInterrupt(
+          {
+            type: "run.interrupt",
+            commandId: command.commandId,
+            threadId: command.threadId,
+            runId: command.externalSendStop.runId,
+            reason: command.externalSendStop.reason,
+            interruptConfirmed: true,
+            externalSend: true,
+          },
+          events,
+          effects,
+        );
+      }
       const { providerTurn } = yield* projectionStore
         .getProviderControlContext(command.threadId, {
           providerThreadId: command.providerThreadId,
@@ -15409,7 +15440,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         .pipe(mapDispatchError(command));
       // A provider that stopped late already wrote the result; it needs no Force stop.
       if (turnItems.some((item) => item.type === "run_interrupt_result")) return;
-      const request = turnItems.find((item) => item.type === "run_interrupt_request");
+      const pendingRequests = (yield* Ref.get(events)).flatMap((event) =>
+        event.type === "turn-item.updated" && event.payload.runId === run.id ? [event.payload] : [],
+      );
+      const request =
+        pendingRequests.findLast((item) => item.type === "run_interrupt_request") ??
+        turnItems.find((item) => item.type === "run_interrupt_request");
       if (request?.type !== "run_interrupt_request" || request.unresponsiveAt !== undefined) return;
       const now = yield* DateTime.now;
       yield* emit(
@@ -15436,6 +15472,22 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
       effects: Ref.Ref<Array<PendingOrchestrationEffectV2>>,
     ) {
+      // fork: Only an admitted provider operation can mark this run as stopped.
+      if (command.externalSendStop !== undefined) {
+        yield* dispatchRunInterrupt(
+          {
+            type: "run.interrupt",
+            commandId: command.commandId,
+            threadId: command.threadId,
+            runId: command.externalSendStop.runId,
+            reason: command.externalSendStop.reason,
+            interruptConfirmed: true,
+            externalSend: true,
+          },
+          events,
+          effects,
+        );
+      }
       const projection = yield* loadProjectionForCommand(
         command,
         ["subagents", "turnItems", "providerThreads"],
@@ -15879,12 +15931,29 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           threadId: command.threadId,
           request: {
             type: "provider-turn.interrupt",
+            ...(command.externalSend === true ? { externalSend: true as const } : {}),
             providerSessionId: owner.providerSessionId,
             providerThreadId: owner.id,
             providerTurnId: turn.id,
           },
         });
       }
+    }
+
+    // fork: Only admission commits Stop bookkeeping and its background-work interrupts.
+    if (command.interruptConfirmed === true) {
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: run.id,
+        nodeId: rootNode.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: interruptRequestItem,
+      });
+      yield* stopRemainingWork();
+      yield* Ref.update(effects, (existing) => [...existing, ...otherProviderInterrupts]);
+      return;
     }
 
     if (
@@ -16145,16 +16214,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       }),
     );
 
-    yield* emitEvent({
-      type: "turn-item.updated",
-      threadId: command.threadId,
-      runId: run.id,
-      nodeId: rootNode.id,
-      providerInstanceId: run.providerInstanceId,
-      occurredAt: now,
-      payload: interruptRequestItem,
-    });
-    yield* stopRemainingWork();
+    // fork: An external Claude interrupt is only intent until the adapter admits it.
+    const deferStop =
+      command.externalSend === true && providerTurn.nativeTurnRef?.driver === "claudeAgent";
+    if (!deferStop) {
+      yield* emitEvent({
+        type: "turn-item.updated",
+        threadId: command.threadId,
+        runId: run.id,
+        nodeId: rootNode.id,
+        providerInstanceId: run.providerInstanceId,
+        occurredAt: now,
+        payload: interruptRequestItem,
+      });
+      yield* stopRemainingWork();
+    }
     yield* Ref.update(effects, (existing) => [
       ...existing,
       {
@@ -16163,12 +16237,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         threadId: command.threadId,
         request: {
           type: "provider-turn.interrupt",
+          ...(deferStop
+            ? {
+                externalSendStop: {
+                  runId: run.id,
+                  reason: command.reason ?? RUN_STOPPED_BY_USER_REASON,
+                },
+              }
+            : {}),
           providerSessionId,
           providerThreadId: providerThread.id,
           providerTurnId: providerTurn.id,
         },
       } satisfies PendingOrchestrationEffectV2,
-      ...otherProviderInterrupts,
+      ...(deferStop ? [] : otherProviderInterrupts),
     ]);
     return undefined;
   });
@@ -16328,6 +16410,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       readonly now: DateTime.Utc;
     }) {
       const { command, events, effects, projection, now, targetRunId } = input;
+      // fork: Promotions inherit the original message's provenance, not the UI action's.
+      const queued = projection.runs.find((run) => run.id === input.queuedRunId);
+      const message =
+        command.type === "message.dispatch"
+          ? command
+          : projection.messages.find((row) => row.id === queued?.userMessageId);
+      const externalSend = message !== undefined && isExternalSend(message);
+      if (externalSend && targetRunId !== undefined) {
+        const current = yield* getProjectionWithPendingEvents(command.threadId, events);
+        if (runHasClaudeQuestion(current, targetRunId)) return;
+      }
       const others = queuedRunsInDeliveryOrder(projection).filter(
         (run) => run.id !== input.queuedRunId && !isAutomaticCompletionRun(projection, run),
       );
@@ -16358,6 +16451,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             threadId: command.threadId,
             runId: targetRunId,
             reason: input.reason,
+            ...(externalSend ? { externalSend: true as const } : {}),
           },
           interruptEvents,
           interruptEffects,
@@ -18558,7 +18652,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         yield* dispatchBackgroundWorkSettle(command, events, effects);
         break;
       case "thread.interrupt.unresponsive":
-        yield* dispatchInterruptUnresponsive(command, events);
+        yield* dispatchInterruptUnresponsive(command, events, effects);
         break;
       case "thread.fork":
         yield* dispatchThreadFork(command, events);
@@ -18667,9 +18761,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }),
       );
     }
+    const externalSendInterrupt =
+      command.type === "message.dispatch" &&
+      (yield* effectOutbox.listByCommandId(command.commandId).pipe(mapDispatchError(command))).some(
+        (effect) =>
+          effect.request.type === "provider-turn.interrupt" &&
+          effect.request.externalSendStop !== undefined,
+      );
     return {
       sequence: receipt.resultSequence,
       storedEvents,
+      ...(externalSendInterrupt ? { externalSendInterrupt: true as const } : {}),
       replayed: true,
     } satisfies OrchestratorV2DispatchResult;
   });
@@ -18991,6 +19093,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     return {
       sequence: committed.receipt.resultSequence,
       storedEvents: committed.storedEvents,
+      ...(plan.effects.some(
+        (effect) =>
+          effect.request.type === "provider-turn.interrupt" &&
+          effect.request.externalSendStop !== undefined,
+      )
+        ? { externalSendInterrupt: true as const }
+        : {}),
       ...(committed.committed ? {} : { replayed: true as const }),
     } satisfies OrchestratorV2DispatchResult;
   }, withCommandMetrics);

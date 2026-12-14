@@ -69,6 +69,9 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     providerThreadId: ProviderThreadId,
     providerTurnId: ProviderTurnId,
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
+    externalSend: Schema.optional(Schema.Literal(true)), // fork: Guard cascaded external interrupts too.
+    // fork: Stop bookkeeping commits only after the adapter admits an external interrupt.
+    externalSendStop: Schema.optional(Schema.Struct({ runId: RunId, reason: Schema.String })),
   }),
   Schema.Struct({
     type: Schema.Literal("provider-turn.steer"),

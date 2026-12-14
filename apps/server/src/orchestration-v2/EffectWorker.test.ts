@@ -190,15 +190,24 @@ function layerExecutorFor(input: {
 it.effect.each([
   {
     name: "settles a stopped run when its adapter has already lost the native turn",
+    external: false,
     unresponsive: false,
     dispatched: ["thread.background-work.settle"],
   },
   {
     name: "leaves the run running and flags the Stop when the provider never confirms it",
+    external: false,
     unresponsive: true,
     dispatched: ["thread.interrupt.unresponsive"],
   },
-])("$name", ({ unresponsive, dispatched }) =>
+  // fork: Conditional interrupts must retain Force stop when admission succeeds but teardown times out.
+  {
+    name: "retains external Stop bookkeeping without settling an unresponsive run",
+    external: true,
+    unresponsive: true,
+    dispatched: ["thread.interrupt.unresponsive"],
+  },
+])("$name", ({ external, unresponsive, dispatched }) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
     const events = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -213,10 +222,13 @@ it.effect.each([
           cause: unresponsive ? "Timed out." : "Provider turn is not active.",
         }),
       threads: {
-        dispatch: (command) =>
-          Ref.update(events, (current) => [...current, command.type]).pipe(
+        dispatch: (command) => {
+          if (command.type === "thread.interrupt.unresponsive")
+            assert.equal(command.externalSendStop?.runId, external ? runId : undefined);
+          return Ref.update(events, (current) => [...current, command.type]).pipe(
             Effect.as({ sequence: 1, storedEvents: [] }),
-          ),
+          );
+        },
       },
     });
     yield* Effect.gen(function* () {
@@ -225,6 +237,9 @@ it.effect.each([
         ...restartEffect(now, { type: "detach" }),
         request: {
           type: "provider-turn.interrupt",
+          ...(external
+            ? { externalSendStop: { runId, reason: "Stopped to send a new message" } }
+            : {}),
           providerSessionId: oldSessionId,
           providerThreadId,
           providerTurnId,
