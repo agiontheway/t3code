@@ -1,3 +1,4 @@
+import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout"; // fork
 import { GTProvider, initializeGT } from "gt-react";
 // fork: exercise the real sidebar row, tooltip and shell-to-row usage wiring.
 import { act, cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
@@ -92,6 +93,8 @@ const providerEntries = deriveProviderInstanceEntries([
 const rowProps: ComponentProps<typeof SidebarThreadRow> = {
   thread,
   variant: "slim",
+  layout: resolveSidebarRowLayout({}),
+  multiplePullRequestsSupported: false,
   variantAction: "settle",
   settlementSupported: false,
   snoozeSupported: false,
@@ -159,8 +162,8 @@ it.each(["slim", "card"] as const)(
     const card = renderer.root.findByProps({ role: "tooltip" });
     expect(text(card)).toContain("Usage thread");
     expect(text(card)).toContain("Project");
-    expect(text(card)).toContain(thread.modelSelection.model);
-    expect(text(card).indexOf(thread.modelSelection.model)).toBeLessThan(
+    expect(text(card).toLowerCase()).toContain(thread.modelSelection.model);
+    expect(text(card).toLowerCase().indexOf(thread.modelSelection.model)).toBeLessThan(
       text(card).indexOf("312k/1m ctx"),
     );
     expect(

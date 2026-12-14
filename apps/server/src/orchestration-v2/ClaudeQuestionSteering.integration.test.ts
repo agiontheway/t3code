@@ -125,6 +125,7 @@ const deliveries = [
   "post-check steer",
   "locked-check steer",
   "queue",
+  "delegated completion wake",
   "tool result",
   "native background completion",
 ] as const;
@@ -414,8 +415,17 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
                 ? { type: "steer_active", targetRunId: parent.id }
                 : { type: "queue_after_active" },
             createdBy: "agent",
-            creationSource: "mcp",
+            creationSource: delivery === "delegated completion wake" ? "server" : "mcp",
             senderThreadId: ThreadId.make("thread:sender"),
+            ...(delivery === "delegated completion wake"
+              ? {
+                  notification: {
+                    source: { kind: "delegated_task" as const, taskIds: [] },
+                    outcome: "completed" as const,
+                    summary: "Child completed",
+                  },
+                }
+              : {}),
           });
           yield* worker.drain();
         }
@@ -433,9 +443,15 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       const queued = after.runs.filter((run) => run.status === "queued");
       assert.lengthOf(
         queued,
-        delivery === "steer" ? 2 : delivery === "queue" || delivery === "post-check steer" ? 1 : 0,
+        delivery === "steer"
+          ? 2
+          : delivery === "queue" ||
+              delivery === "post-check steer" ||
+              delivery === "delegated completion wake"
+            ? 1
+            : 0,
       );
-      if (delivery === "steer" || delivery === "post-check steer") {
+      if (delivery === "post-check steer") {
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const effects = yield* outbox.listByCommandId(CommandId.make("other-session-message"));
         assert.isTrue(
@@ -510,7 +526,10 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         assert.lengthOf(message, queued.length);
         for (const row of message) {
           assert.equal(row.createdBy, "agent");
-          assert.equal(row.creationSource, "mcp");
+          assert.equal(
+            row.creationSource,
+            delivery === "delegated completion wake" ? "server" : "mcp",
+          );
           assert.equal(row.senderThreadId, ThreadId.make("thread:sender"));
         }
       }
@@ -526,7 +545,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,

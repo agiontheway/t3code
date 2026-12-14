@@ -27,24 +27,30 @@ describe("cross-provider route defaults projection", () => {
     config: CONFIG,
   });
 
-  it("replaces the route defaults with the ones a provider change carries", () => {
-    const defaults = { [CLAUDE]: { enabled: true, models: [] } };
-    const projected = applyServerConfigProjection(snapshot, {
-      version: 1,
-      type: "providerStatuses",
-      payload: { providers: [], crossProviderAgentRouteDefaults: defaults },
-    });
-    expect(Option.getOrThrow(projected).config.crossProviderAgentRouteDefaults).toEqual(defaults);
-  });
+  it.each(["providerStatuses", "providerStatusDeltas"] as const)(
+    "replaces route defaults for %s",
+    (type) => {
+      const defaults = { [CLAUDE]: { enabled: true, models: [] } };
+      const projected = applyServerConfigProjection(snapshot, {
+        version: 1,
+        type,
+        payload: { providers: [], crossProviderAgentRouteDefaults: defaults },
+      });
+      expect(Option.getOrThrow(projected).config.crossProviderAgentRouteDefaults).toEqual(defaults);
+    },
+  );
 
-  it("keeps the snapshot's route defaults when an older server omits them", () => {
-    const projected = applyServerConfigProjection(snapshot, {
-      version: 1,
-      type: "providerStatuses",
-      payload: { providers: [] },
-    });
-    expect(Option.getOrThrow(projected).config.crossProviderAgentRouteDefaults).toEqual(
-      CONFIG.crossProviderAgentRouteDefaults,
-    );
-  });
+  it.each(["providerStatuses", "providerStatusDeltas"] as const)(
+    "keeps older server defaults for %s",
+    (type) => {
+      const projected = applyServerConfigProjection(snapshot, {
+        version: 1,
+        type,
+        payload: { providers: [] },
+      });
+      expect(Option.getOrThrow(projected).config.crossProviderAgentRouteDefaults).toEqual(
+        CONFIG.crossProviderAgentRouteDefaults,
+      );
+    },
+  );
 });

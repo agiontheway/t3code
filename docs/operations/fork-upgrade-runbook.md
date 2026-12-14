@@ -147,3 +147,19 @@ renamed `02_connect-setup.md`. Upstream migrations reach 119; fork migrations re
 Use Node 26.13.1 and exact override pins for every patched dependency. Preserve the 62 fork English
 keys; upstream's i18n check also requires them in other locales, which this parity merge leaves
 untouched. Stamp the four release manifests as 0.1.13 separately: the tag carries 0.1.12.
+
+## 0.1.16
+
+Keep upstream's MCP gateway, skills settings, worktree preparation and typed steer declines.
+External Claude sends queue behind live questions, including a question opened after preflight;
+completion wakes promoted to steering follow the same guard. Keep question registration and prompt
+enqueue serialized, with the effect worker providing the single durable decline fallback. The CLI's
+explicit question-answering behavior remains upstream's. Heartbeat and Signal retain idle admission
+and stop/interrupt fences; linked-environment delegation stays upstream and agent aliases stay local.
+
+Carry usage through shell patches and compact transport, and route defaults through provider deltas
+and capability compaction. Use Node 26.14.0, remove retired translation pins and pin every current
+patched dependency exactly. Upstream migrations reach 135; fork migrations remain 1–5 separately.
+Keep the 62 fork English keys; the ten other locale catalogs remain upstream's. Keep macos-15 and
+macos-15-intel with Xcode 26 selection. Stamp the four release manifests as 0.1.16 separately: the tag
+carries 0.1.15.
