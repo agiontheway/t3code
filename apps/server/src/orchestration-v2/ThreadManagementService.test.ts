@@ -342,15 +342,21 @@ it.effect.each([
   { scenario: "owner mobile", queued: false },
   { scenario: "older turn", queued: false },
   { scenario: "message capability", queued: false },
-  { scenario: "restart", queued: false },
+  { scenario: "external restart", queued: true },
+  { scenario: "owner web restart", queued: false },
+  { scenario: "owner mobile restart", queued: false },
+  { scenario: "restart without question", queued: false },
 ])("reports question-aware send delivery: $scenario", ({ scenario, queued }) => {
   const threadId = ThreadId.make("thread:question-send");
   const projectId = ProjectId.make("project:question-send");
   const messageId = MessageId.make("message:question-send");
   const runId = RunId.make("run:question-send");
   const owner = scenario.startsWith("owner") || scenario === "attributed web";
-  const mode =
-    scenario === "restart" ? "restart" : scenario === "external explicit steer" ? "steer" : "auto";
+  const mode = scenario.includes("restart")
+    ? "restart"
+    : scenario === "external explicit steer"
+      ? "steer"
+      : "auto";
   let dispatched: OrchestrationV2ServerCommand | undefined;
   const projection = () =>
     ({
@@ -380,7 +386,10 @@ it.effect.each([
         {
           providerTurnId: scenario === "older turn" ? "turn:old" : "turn:question-send",
           kind: scenario === "approval" ? "command" : "user_input",
-          status: scenario === "resolved question" ? "resolved" : "pending",
+          status:
+            scenario === "resolved question" || scenario === "restart without question"
+              ? "resolved"
+              : "pending",
           responseCapability: { type: scenario === "message capability" ? "message" : "live" },
         },
       ],
@@ -420,7 +429,7 @@ it.effect.each([
       attachments: [],
       mode,
       createdBy: owner ? "user" : "agent",
-      creationSource: scenario === "owner mobile" ? "mobile" : owner ? "web" : "mcp",
+      creationSource: scenario.startsWith("owner mobile") ? "mobile" : owner ? "web" : "mcp",
       ...(scenario === "attributed web" ? { senderThreadId: ThreadId.make("thread:sender") } : {}),
     });
     expect(dispatched).toMatchObject({
@@ -435,9 +444,9 @@ it.effect.each([
     });
     expect(result.delivery).toBe(queued ? "queued" : mode === "restart" ? "restarted" : "steered");
     // fork: Queued sends must not carry an auto intent that dispatch would resolve back to steering.
-    expect(dispatched && "deliveryIntent" in dispatched ? dispatched.deliveryIntent : undefined).toBe(
-      !queued && mode === "auto" ? "auto" : undefined,
-    );
+    expect(
+      dispatched && "deliveryIntent" in dispatched ? dispatched.deliveryIntent : undefined,
+    ).toBe(!queued && mode === "auto" ? "auto" : undefined);
   }).pipe(Effect.provide(layerTest));
 });
 

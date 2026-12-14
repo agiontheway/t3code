@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { RuntimeRequestId } from "@t3tools/contracts";
+import { ProviderInstanceId, RuntimeRequestId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 
 import { Provider, Story, Thread } from "../Story.ts";
@@ -108,6 +108,51 @@ describe("Spec: Steering & Completion Races", () => {
         Story.turnInterrupts(t1),
         Story.turnStarts(t1, "redirect"),
         Story.runs(t1, ["running"]),
+      );
+    },
+  );
+
+  // fork: Question deferral applies to external restarts, preserving explicit owner controls.
+  it.effect.each(["owner restart", "owner stop", "external restart without question"] as const)(
+    "still interrupts Claude for %s",
+    (scenario) => {
+      const claudeStory = Story.make({
+        name: "claude-question-owner-controls",
+        defaultModel: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test" },
+        providers: {
+          claudeAgent: {
+            driver: "claudeAgent",
+            capabilities: {
+              turns: {
+                supportsInterrupt: true,
+                supportsQueuedMessages: true,
+                supportsSteeringByInterruptRestart: false,
+              },
+            },
+          },
+        },
+      });
+      const t1 = Thread.ref("claude-restart-controls");
+      return claudeStory(
+        Story.runningTurn(t1, "first"),
+        ...(scenario === "external restart without question"
+          ? []
+          : [Story.emit(Provider.userInputRequest(t1, { id: "question:owner-controls" }))]),
+        Story.when(
+          scenario === "owner stop"
+            ? Thread.stop(t1)
+            : Thread.restart(
+                t1,
+                "second",
+                scenario === "external restart without question"
+                  ? { createdBy: "agent", creationSource: "mcp" }
+                  : {},
+              ),
+        ),
+        Story.turnInterrupts(t1),
+        ...(scenario === "owner stop"
+          ? [Story.runs(t1, ["interrupted"])]
+          : [Story.turnStarts(t1, /second/), Story.runs(t1, ["interrupted", "running"])]),
       );
     },
   );

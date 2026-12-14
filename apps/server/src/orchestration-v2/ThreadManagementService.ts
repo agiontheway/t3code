@@ -958,9 +958,9 @@ const make = Effect.gen(function* () {
       OrchestrationV2Command,
       { readonly type: "message.dispatch" }
     >["dispatchMode"];
-    // fork: A known live Claude question declines external steers; queue now so send reports its delivery.
+    // fork: A known live Claude question defers external steers/restarts; report queued delivery.
     const questionQueuesSend =
-      (mode === "auto" || mode === "steer") &&
+      (mode === "auto" || mode === "steer" || mode === "restart") &&
       steerableRun !== undefined &&
       !(
         input.createdBy === "user" &&

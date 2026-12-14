@@ -8660,6 +8660,37 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     ) {
       dispatchMode = { type: "queue_after_active" };
     }
+    // fork: Question ingestion shares this dispatch lock. Recheck external restarts
+    // before they can create a queued stop, including questions opened after preflight.
+    const waitsForClaudeQuestion = (targetRunId: RunId) => {
+      if (
+        command.createdBy === "user" &&
+        (command.creationSource === "web" || command.creationSource === "mobile") &&
+        command.senderThreadId === undefined &&
+        command.scheduledTaskId === undefined
+      ) {
+        return false;
+      }
+      const target = projection.runs.find((run) => run.id === targetRunId);
+      const turns = projection.providerTurns.filter(
+        (turn) =>
+          turn.runAttemptId === target?.activeAttemptId &&
+          turn.status === "running" &&
+          turn.nativeTurnRef?.driver === "claudeAgent",
+      );
+      return (
+        liveQuestionRequestIds({
+          runtimeRequests: projection.runtimeRequests,
+          providerTurns: turns,
+        }).length > 0
+      );
+    };
+    if (
+      dispatchMode.type === "restart_active" &&
+      waitsForClaudeQuestion(dispatchMode.targetRunId)
+    ) {
+      dispatchMode = { type: "queue_after_active" };
+    }
     let queuedRunStop:
       | { readonly runId: RunId; readonly reason: string; readonly skipsHeldQueue?: true }
       | undefined;
@@ -8855,33 +8886,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         }
       }
     }
-    // fork: external sends and completion wakes wait for a live Claude question, even
-    // when it opened after send preflight or the wake was just promoted to steering.
-    if (
-      dispatchMode.type === "steer_active" &&
-      !(
-        command.createdBy === "user" &&
-        (command.creationSource === "web" || command.creationSource === "mobile") &&
-        command.senderThreadId === undefined &&
-        command.scheduledTaskId === undefined
-      )
-    ) {
-      const targetRunId = dispatchMode.targetRunId;
-      const target = projection.runs.find((run) => run.id === targetRunId);
-      const turns = projection.providerTurns.filter(
-        (turn) =>
-          turn.runAttemptId === target?.activeAttemptId &&
-          turn.status === "running" &&
-          turn.nativeTurnRef?.driver === "claudeAgent",
-      );
-      if (
-        liveQuestionRequestIds({
-          runtimeRequests: projection.runtimeRequests,
-          providerTurns: turns,
-        }).length > 0
-      ) {
-        dispatchMode = { type: "queue_after_active" };
-      }
+    // fork: Completion wakes promoted to steering must also wait for a live Claude question.
+    if (dispatchMode.type === "steer_active" && waitsForClaudeQuestion(dispatchMode.targetRunId)) {
+      dispatchMode = { type: "queue_after_active" };
     }
     const notification =
       command.manualContinuationOfRunId === undefined
