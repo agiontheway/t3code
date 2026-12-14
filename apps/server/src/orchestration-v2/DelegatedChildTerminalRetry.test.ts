@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import {
   CommandId,
+  EventId,
+  NodeId,
   MessageId,
   ProjectId,
   ProviderDriverKind,
@@ -22,6 +24,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { ClaudeProviderCapabilitiesV2 } from "./Adapters/ClaudeAdapterV2.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as EventSink from "./EventSink.ts"; // fork
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
@@ -142,7 +145,6 @@ const runDelegation = (input: {
       ProviderAdapterRegistry.layerSingle(adapter),
       {
         runEffectWorker: false,
-        runContinuationWorker: true,
         wrapProjectionStore: (store) => ({
           ...store,
           getThreadRecords: (threadId, fields, filter) =>
@@ -264,6 +266,72 @@ const runDelegation = (input: {
         yield* Fiber.join(parentEnded);
       }
 
+      // fork: retain the deleted completion-delivery suite's terminal usage regression.
+      const eventSink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+      const providerThreadId = ProviderThreadId.make("provider-thread:usage-child");
+      const providerTurn = (
+        id: string,
+        ordinal: number,
+        status: "running" | "completed",
+        inputTokens: number,
+      ) => ({
+        id: EventId.make(`event:usage-child:turn:${id}:${status}`),
+        type: "provider-turn.updated" as const,
+        threadId: childThreadId,
+        occurredAt: now,
+        payload: {
+          id: ProviderTurnId.make(`provider-turn:usage-child:${id}`),
+          providerThreadId,
+          nodeId: NodeId.make(`node:usage-child:turn:${id}`),
+          runAttemptId: null,
+          nativeTurnRef: null,
+          ordinal,
+          status,
+          startedAt: now,
+          completedAt: status === "completed" ? now : null,
+          turnTokenUsage: {
+            usageScope: "main_agent" as const,
+            usageStatus: "complete" as const,
+            hasSubagents: false,
+            inputTokens,
+            cachedInputTokens: 100,
+            outputTokens: 20,
+          },
+        },
+      });
+      // A running turn does not wake the live refresh, so recovery alone writes usage.
+      yield* eventSink.write({
+        commandId: CommandId.make("command:usage-child:telemetry"),
+        events: [
+          providerTurn("one", 1, "running", 1000),
+          {
+            id: EventId.make("event:usage-child:tool"),
+            type: "node.updated",
+            threadId: childThreadId,
+            occurredAt: now,
+            payload: {
+              id: NodeId.make("node:usage-child:tool"),
+              threadId: childThreadId,
+              runId: childRun.id,
+              parentNodeId: null,
+              rootNodeId: NodeId.make("node:usage-child:root"),
+              kind: "tool_call",
+              status: "completed",
+              countsForRun: true,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              runtimeRequestId: null,
+              checkpointScopeId: null,
+              startedAt: now,
+              completedAt: now,
+            },
+          },
+        ],
+      });
+
       armed = true;
       const childFailed = yield* watch(
         (event) =>
@@ -276,6 +344,7 @@ const runDelegation = (input: {
         yield* TestClock.adjust("1 second");
       }
       yield* Fiber.join(childFailed);
+      yield* orchestrator.recoverDelegatedTasks; // fork: retry finalization against the persisted usage.
 
       if (!input.parentEndsFirst) yield* endParentTurn;
       for (let attempt = 0; attempt < 5; attempt++) {
@@ -294,6 +363,35 @@ const runDelegation = (input: {
         ),
         "the parent is woken with the child's failure",
       );
+
+      const withUsage = yield* orchestrator.getThreadProjection(parentThreadId);
+      const measuredTask = withUsage.subagents.find((row) => row.id === task.id);
+      assert.equal(measuredTask?.status, "failed");
+      assert.deepEqual(measuredTask?.usage, { totalTokens: 1120, toolUses: 1 });
+
+      const after = yield* eventSink.latestSequence();
+      const refreshed = yield* eventSink
+        .stream({ afterSequence: after, eventType: "subagent.updated" })
+        .pipe(
+          Stream.filter(
+            (stored) =>
+              stored.event.type === "subagent.updated" && stored.event.payload.id === task.id,
+          ),
+          Stream.take(1),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+      yield* eventSink.write({
+        commandId: CommandId.make("command:usage-child:second-turn"),
+        events: [providerTurn("two", 2, "completed", 2000)],
+      });
+      const event = yield* Fiber.join(refreshed);
+      assert.isTrue(event._tag === "Some" && event.value.event.type === "subagent.updated");
+      const row = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+        (candidate) => candidate.id === task.id,
+      );
+      assert.equal(row?.status, "failed");
+      assert.deepEqual(row?.usage, { totalTokens: 3240, toolUses: 1 });
     }).pipe(Effect.provide(layerTest));
   });
 
@@ -303,28 +401,6 @@ it.effect("a delegated child that fails to start reaches its parent after a fail
     parentEndsFirst: false,
     // Only finalizing the parent's task reads its rows by child thread.
     failRead: ({ filter }) => Effect.succeed(filter?.subagentChildThreadIds !== undefined),
-  }),
-);
-
-it.effect("an idle parent is woken when its wake fails after the task settles", () =>
-  runDelegation({
-    name: "delegated-child-terminal-wake-retry",
-    parentEndsFirst: true,
-    failRead: ({ store, threadId, fields, filter }) =>
-      threadId !== parentThreadId || fields.join() !== "runs" || filter?.runIds === undefined
-        ? Effect.succeed(false)
-        : store.getThreadRecords(parentThreadId, ["subagents"]).pipe(
-            Effect.map((records) => records.subagents.some((task) => task.result !== null)),
-            Effect.orDie,
-          ),
-  }),
-);
-
-it.effect("a delegated child reaches its parent after its own delivery read fails", () =>
-  runDelegation({
-    name: "delegated-child-terminal-delivery-read",
-    parentEndsFirst: false,
-    failChildRunMessage: true,
   }),
 );
 
@@ -449,7 +525,7 @@ it.effect("stopping a delegated child with a queued message does not report the 
     const layerTest = ProviderReplayHarness.layerWithRegistry(
       { name: "delegated-stop-race" },
       ProviderAdapterRegistry.layerSingle(adapter),
-      { runEffectWorker: false, runContinuationWorker: true },
+      { runEffectWorker: false },
     );
 
     return yield* Effect.gen(function* () {

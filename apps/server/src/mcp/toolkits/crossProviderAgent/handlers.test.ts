@@ -479,16 +479,16 @@ const makeLayer = (input: {
     },
     layerRegistry,
     {
-      runContinuationWorker: input.deliverWakes === true,
+      continuationRequests: layerContinuations,
       // The orchestrator builds the parent wake from the same access toggle and output cap.
-      serverSettings: {
+      settings: {
         enableCrossProviderAgentAccess: input.settings?.enableCrossProviderAgentAccess ?? true,
         ...(input.settings?.crossProviderAgentOutputCapChars === undefined
           ? {}
           : { crossProviderAgentOutputCapChars: input.settings.crossProviderAgentOutputCapChars }),
       },
     },
-  ).pipe(Layer.provide(layerContinuations));
+  );
   const layerOrchestration = Layer.merge(
     layerOrchestrator,
     ThreadManagementService.layer.pipe(
@@ -1904,20 +1904,25 @@ describe("automatic result delivery in the parent wake", () => {
         const childId = ThreadId.make(handle.childId);
         yield* waitUntilRunning(childId);
         const orchestrator = yield* Orchestrator.OrchestratorV2;
-        yield* orchestrator.dispatch({
+        const deletion = yield* orchestrator.dispatch({
           type: "thread.delete",
           commandId: CommandId.make("command:xp-root:delete"),
           threadId: ROOT,
         });
         yield* Deferred.succeed(gate, undefined);
 
-        // Deleting the parent disposes the delivery; the child still settles into its record.
-        yield* awaitProjection(ROOT, (projection) =>
-          projection.subagents.some(
-            (task) =>
-              task.id === handle.taskId &&
-              task.status === "completed" &&
-              task.completionDelivery?.state === "disposed",
+        // fork: upstream deletion now cascades to the child; disposal is committed by the delete.
+        assert.isTrue(
+          deletion.storedEvents.some(
+            ({ event }) =>
+              event.type === "subagent.updated" &&
+              event.payload.id === handle.taskId &&
+              event.payload.completionDelivery?.state === "disposed",
+          ),
+        );
+        assert.isTrue(
+          deletion.storedEvents.some(
+            ({ event }) => event.type === "thread.deleted" && event.threadId === childId,
           ),
         );
         const parent = yield* orchestrator.getThreadProjection(ROOT);

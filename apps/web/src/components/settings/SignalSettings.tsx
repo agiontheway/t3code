@@ -84,9 +84,7 @@ function CommandEditor({
       if (result._tag === "Success") setSkills(result.value.skills ?? []);
       else
         setError(
-          gt(
-            "Cannot discover skills for this thread. Select a thread with supported skill discovery.",
-          ),
+          gt`Cannot discover skills for this thread. Select a thread with supported skill discovery.`,
         );
     });
     return () => {
@@ -96,15 +94,15 @@ function CommandEditor({
   return (
     <div className="space-y-2 rounded border p-3">
       <Input
-        aria-label={gt("Signal command")}
+        aria-label={gt`Signal command`}
         placeholder="/command"
         value={route.command}
         maxLength={33}
         onChange={(event) => onChange({ ...route, command: event.target.value })}
       />
       <Input
-        aria-label={gt("Signal command description")}
-        placeholder={gt("Description shown by /help")}
+        aria-label={gt`Signal command description`}
+        placeholder={gt`Description shown by /help`}
         value={route.description ?? ""}
         maxLength={200}
         onChange={(event) => onChange({ ...route, description: event.target.value })}
@@ -126,13 +124,13 @@ function CommandEditor({
         }}
         autoHighlight
       >
-        <ComboboxTrigger aria-label={gt("Signal target thread")} render={<SelectButton />}>
-          {selectedThread?.title ?? gt("Select an existing thread")}
+        <ComboboxTrigger aria-label={gt`Signal target thread`} render={<SelectButton />}>
+          {selectedThread?.title ?? gt`Select an existing thread`}
         </ComboboxTrigger>
         <ComboboxPopup>
           <ComboboxSearchInput
-            aria-label={gt("Search Signal threads")}
-            placeholder={gt("Search threads…")}
+            aria-label={gt`Search Signal threads`}
+            placeholder={gt`Search threads…`}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
           />
@@ -144,7 +142,7 @@ function CommandEditor({
               <ComboboxItem key={thread.id} value={thread.id} index={index}>
                 <span className="min-w-0 truncate">{thread.title}</span>
                 <span className="ml-2 text-xs text-muted-foreground">
-                  {thread.settledAt === null ? gt("Active") : gt("Settled")}
+                  {thread.settledAt === null ? gt`Active` : gt`Settled`}
                 </span>
               </ComboboxItem>
             ))}
@@ -155,8 +153,8 @@ function CommandEditor({
         value={route.skill}
         onValueChange={(value) => onChange({ ...route, skill: value ?? "" })}
       >
-        <SelectTrigger aria-label={gt("Signal skill")}>
-          <SelectValue placeholder={gt("Select a discovered skill")} />
+        <SelectTrigger aria-label={gt`Signal skill`}>
+          <SelectValue placeholder={gt`Select a discovered skill`} />
         </SelectTrigger>
         <SelectPopup>
           {skills.map((name) => (
@@ -167,8 +165,8 @@ function CommandEditor({
         </SelectPopup>
       </Select>
       <Input
-        aria-label={gt("Signal skill arguments")}
-        placeholder={gt("Fixed skill arguments (e.g. owner/repo)")}
+        aria-label={gt`Signal skill arguments`}
+        placeholder={gt`Fixed skill arguments (e.g. owner/repo)`}
         value={route.skillArguments ?? ""}
         maxLength={2000}
         onChange={(event) => onChange({ ...route, skillArguments: event.target.value })}
@@ -197,7 +195,7 @@ export function SignalSettings() {
       label={environment.label}
     />
   ) : (
-    <SettingsSection id="signal" title={gt("Signal")}>
+    <SettingsSection id="signal" title={gt`Signal`}>
       <p>
         <T>Select exactly one machine in the settings header to connect Signal.</T>
       </p>
@@ -245,12 +243,8 @@ function SignalSettingsForm({
       } else
         setError(
           canRead === false
-            ? gt(
-                "This browser does not have administrator access (access:read) on this machine. Reconnect with an administrator pairing link and retry. Existing bot settings have not been changed.",
-              )
-            : gt(
-                "Cannot load Signal settings. Check this environment connection and administrator access, then retry. Existing bot settings have not been changed.",
-              ),
+            ? gt`This browser does not have administrator access (access:read) on this machine. Reconnect with an administrator pairing link and retry. Existing bot settings have not been changed.`
+            : gt`Cannot load Signal settings. Check this environment connection and administrator access, then retry. Existing bot settings have not been changed.`,
         );
     });
     return () => {
@@ -275,13 +269,11 @@ function SignalSettingsForm({
       setToken(result.value.token ?? null);
     } else
       setError(
-        gt(
-          "Signal settings were not saved. Check command names (unique, not /help, /commands, /ping, /status or /pair), threads, skills and access permissions.",
-        ),
+        gt`Signal settings were not saved. Check command names (unique, not /help, /commands, /ping, /status or /pair), threads, skills and access permissions.`,
       );
   };
   return (
-    <SettingsSection id="signal" title={gt("Signal")}>
+    <SettingsSection id="signal" title={gt`Signal`}>
       <div className="space-y-3 px-4 py-3 text-sm">
         <>
           <p>
@@ -371,7 +363,7 @@ function SignalSettingsForm({
               </div>
               {binding && (
                 <p>
-                  {binding.enabled ? gt("Enabled") : gt("Disabled")}: {binding.connectionId};{" "}
+                  {binding.enabled ? gt`Enabled` : gt`Disabled`}: {binding.connectionId};{" "}
                   <T>
                     <Var name="count">{binding.commands.length}</Var> commands. Broker
                     synchronization is configured separately.

@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto"; // fork: upstream projection hashing
 import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -28,7 +29,7 @@ const layerTest = Layer.mergeAll(
   ),
   ProjectionReplay.layer.pipe(Layer.provide(layerStoresProvided)),
   DelegationGrants.layer.pipe(Layer.provide(layerDatabase)),
-);
+).pipe(Layer.provideMerge(NodeCrypto.layerDigest));
 
 const insertProject = (projectId: string) =>
   Effect.gen(function* () {

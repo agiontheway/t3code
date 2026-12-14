@@ -188,21 +188,21 @@ export function SubagentTooltipContent(props: {
         >
           <StatusIcon aria-hidden className="size-3 shrink-0" />
           {props.status === "idle"
-            ? gt("idle", { $context: "subagent status" })
+            ? gt({ context: "subagent status" })`idle`
             : props.status === "pending"
-              ? gt("pending", { $context: "subagent status" })
+              ? gt({ context: "subagent status" })`pending`
               : props.status === "running"
-                ? gt("running", { $context: "subagent status" })
+                ? gt({ context: "subagent status" })`running`
                 : props.status === "waiting"
-                  ? gt("waiting", { $context: "subagent status" })
+                  ? gt({ context: "subagent status" })`waiting`
                   : props.status === "completed"
-                    ? gt("completed", { $context: "subagent status" })
+                    ? gt({ context: "subagent status" })`completed`
                     : props.status === "failed"
-                      ? gt("failed", { $context: "subagent status" })
+                      ? gt({ context: "subagent status" })`failed`
                       : props.status === "cancelled"
-                        ? gt("cancelled", { $context: "subagent status" })
+                        ? gt({ context: "subagent status" })`cancelled`
                         : props.status === "interrupted"
-                          ? gt("interrupted", { $context: "subagent status" })
+                          ? gt({ context: "subagent status" })`interrupted`
                           : (props.status as string).replaceAll("_", " ")}
         </span>
         {/* fork: "<elapsed> · 271k tok · 101 tools" */}
@@ -211,11 +211,11 @@ export function SubagentTooltipContent(props: {
             {props.elapsed}
             {props.elapsed ? " · " : null}
             {props.usage?.totalTokens === undefined
-              ? gt("{tokens} tok", { tokens: "—" })
-              : gt("{tokens} tok", { tokens: formatSubagentTokenCount(props.usage.totalTokens) })}
+              ? gt`${{ tokens: "—" }} tok`
+              : gt`${{ tokens: formatSubagentTokenCount(props.usage.totalTokens) }} tok`}
             {props.usage?.toolUses === undefined
               ? null
-              : gt(" · {count} tools", { count: props.usage.toolUses })}
+              : gt` · ${{ count: props.usage.toolUses }} tools`}
           </span>
         ) : (
           props.elapsed

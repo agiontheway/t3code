@@ -29,9 +29,13 @@ import * as Stream from "effect/Stream";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
 import * as EffectWorker from "./EffectWorker.ts";
+import * as EventSink from "./EventSink.ts";
+import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import * as Option from "effect/Option";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as Orchestrator from "./Orchestrator.ts";
+import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -122,18 +126,38 @@ const result = (uuid: string, aborted: boolean) =>
 // fork: Reproduce SDK question withdrawal on an offered steer through the durable worker.
 const deliveries = [
   "steer",
+  "restart",
+  "restart after preflight",
+  "restart after commit",
+  "restart registration behind dispatch",
+  "goal auto after preflight",
+  "goal steer after preflight",
+  "goal resume after preflight",
   "post-check steer",
   "locked-check steer",
   "queue",
+  "delegated completion wake",
   "tool result",
   "native background completion",
 ] as const;
 
 it.effect.each(deliveries)("preserves an open question for other-session %s", (delivery) =>
   Effect.gen(function* () {
+    const lateRestart =
+      delivery === "restart after commit" || delivery === "restart registration behind dispatch";
+    const goalText =
+      delivery === "goal resume after preflight"
+        ? "/goal resume"
+        : delivery.startsWith("goal ")
+          ? "/goal ship it"
+          : undefined;
+    const preflightRace = delivery === "restart after preflight" || goalText !== undefined;
+    const messageText = goalText ?? "Progress from another session";
     const cwd = yield* checkpointWorkspace("claude-automatic-delivery");
     const sdkMessages = yield* Queue.unbounded<SDKMessage>();
     const offers: SDKUserMessage[] = [];
+    let interrupts = 0;
+    let closes = 0;
     let canUseTool: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["canUseTool"];
     // @effect-diagnostics-next-line abortControllerInEffect:off - The fake SDK interrupts its batch independently of the test fiber.
     const batchAbort = new AbortController();
@@ -173,8 +197,12 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
             reconnectMcpServer: () => Effect.die("unexpected MCP reconnect"),
             listPermissionRules: Effect.die("unexpected permission rules read"),
             stopTask: () => Effect.void,
-            interrupt: Effect.die("automatic delivery must never interrupt"),
-            close: Effect.void,
+            interrupt: Effect.sync(() => {
+              interrupts++;
+            }).pipe(Effect.andThen(Effect.die("automatic delivery must never interrupt"))),
+            close: Effect.sync(() => {
+              closes++;
+            }),
           });
         },
         forkSession: () => Effect.die("unused"),
@@ -256,6 +284,121 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         );
         yield* Fiber.join(started);
       }
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const restartSend = threads
+        .sendToThread({
+          projectId,
+          threadId,
+          commandId: CommandId.make("other-session-message"),
+          messageId: MessageId.make("other-session-message"),
+          text: messageText,
+          attachments: [],
+          mode:
+            goalText === undefined
+              ? "restart"
+              : delivery === "goal steer after preflight"
+                ? "steer"
+                : "auto",
+          createdBy: "agent",
+          creationSource: "mcp",
+          senderThreadId: ThreadId.make("thread:sender"),
+        })
+        .pipe(
+          Effect.tap((sent) =>
+            Effect.sync(() => assert.equal(sent.delivery, lateRestart ? "restarted" : "queued")),
+          ),
+          // fork: Upstream Claude rejects resume/pause; rejection must preserve the live question too.
+          Effect.catchIf(
+            (cause) =>
+              delivery === "goal resume after preflight" &&
+              cause._tag === "OrchestratorDispatchError",
+            (cause) =>
+              Effect.sync(() => {
+                assert.include(String(cause.cause), "Claude goals cannot be paused or resumed");
+              }),
+          ),
+        );
+      // fork: Pause a real send after preflight, then let question ingestion win the dispatch lock.
+      const restartReachedDispatch = yield* Deferred.make<void>();
+      const allowRestartDispatch = yield* Deferred.make<void>();
+      const dispatch = orchestrator.dispatch;
+      using _restartGate = vi.spyOn(orchestrator, "dispatch").mockImplementation((command) => {
+        const dispatched = dispatch(command);
+        return preflightRace &&
+          command.type === "message.dispatch" &&
+          command.commandId === "other-session-message"
+          ? Effect.gen(function* () {
+              assert.equal(
+                command.dispatchMode.type,
+                goalText === undefined ? "restart_active" : "steer_active",
+              );
+              yield* Deferred.succeed(restartReachedDispatch, undefined);
+              yield* Deferred.await(allowRestartDispatch);
+              return yield* dispatched;
+            })
+          : dispatched;
+      });
+      const pendingRestart = preflightRace ? yield* restartSend.pipe(Effect.forkScoped) : undefined;
+      if (pendingRestart !== undefined) yield* Deferred.await(restartReachedDispatch);
+      // fork: Hold the durable interrupt after dispatch; question ingestion is free to run.
+      const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
+      const providerSessionId = (yield* orchestrator.getThreadProjection(threadId))
+        .providerThreads[0]!.providerSessionId!;
+      const control = Option.getOrThrow(yield* sessions.get(providerSessionId));
+      const interruptReached = yield* Deferred.make<void>();
+      const allowInterrupt = yield* Deferred.make<void>();
+      const interrupt = control.interruptTurn;
+      using _interruptGate = vi
+        .spyOn(control, "interruptTurn")
+        .mockImplementation((input) =>
+          lateRestart
+            ? Deferred.succeed(interruptReached, undefined).pipe(
+                Effect.andThen(Deferred.await(allowInterrupt)),
+                Effect.andThen(interrupt(input)),
+              )
+            : interrupt(input),
+        );
+      // fork: Also reproduce adapter registration while projection waits behind dispatch.
+      const sink = yield* EventSink.EventSinkV2;
+      const committing = yield* Deferred.make<void>();
+      const allowCommit = yield* Deferred.make<void>();
+      const registered = yield* Deferred.make<void>();
+      const commit = sink.commitCommand;
+      using _commitGate = vi
+        .spyOn(sink, "commitCommand")
+        .mockImplementation((input) =>
+          delivery === "restart registration behind dispatch" &&
+          input.commandId === "other-session-message"
+            ? Deferred.succeed(committing, undefined).pipe(
+                Effect.andThen(Deferred.await(allowCommit)),
+                Effect.andThen(commit(input)),
+              )
+            : commit(input),
+        );
+      const update = Ref.update;
+      using _registrationGate = vi.spyOn(Ref, "update").mockImplementation(
+        dual(2, <A>(ref: Ref.Ref<A>, f: (value: A) => A) =>
+          update(ref, (value) => {
+            const next = f(value);
+            if (
+              next instanceof Map &&
+              [...next.values()].some((entry) => entry?.type === "user_input")
+            ) {
+              Deferred.doneUnsafe(registered, Effect.void);
+            }
+            return next;
+          }),
+        ),
+      );
+      const committedRestart = lateRestart ? yield* restartSend.pipe(Effect.forkScoped) : undefined;
+      if (delivery === "restart registration behind dispatch") yield* Deferred.await(committing);
+      if (delivery === "restart after commit") yield* Fiber.join(committedRestart!);
+      const interruptedDrain =
+        delivery === "restart after commit"
+          ? yield* worker.drain().pipe(Effect.forkScoped)
+          : undefined;
+      if (interruptedDrain !== undefined) yield* Deferred.await(interruptReached);
+      const draftAnswers = { "Choose a target": "Staging" };
       const pending = yield* watch(
         (event) => event.type === "runtime-request.updated" && event.payload.status === "pending",
       );
@@ -284,11 +427,40 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       ).pipe(Effect.forkScoped);
       const lateQuestion = delivery === "post-check steer" || delivery === "locked-check steer";
       let permission = lateQuestion ? undefined : yield* ask;
+      if (delivery === "restart registration behind dispatch") {
+        yield* Deferred.await(registered);
+        assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runtimeRequests, 0);
+        yield* Deferred.succeed(allowCommit, undefined);
+        yield* Fiber.join(committedRestart!);
+      }
       if (permission !== undefined) yield* Fiber.join(pending);
+      _registrationGate.mockRestore();
       const before = yield* orchestrator.getThreadProjection(threadId);
       let request = before.runtimeRequests[0]!;
       const parent = before.runs[0]!;
-      if (delivery === "native background completion") {
+      if (lateRestart) {
+        const draining = interruptedDrain ?? (yield* worker.drain().pipe(Effect.forkScoped));
+        yield* Deferred.await(interruptReached);
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        assert.isTrue(
+          (yield* outbox.listByCommandId(CommandId.make("other-session-message"))).some(
+            (effect) => effect.request.type === "provider-turn.interrupt",
+          ),
+        );
+        yield* Deferred.succeed(allowInterrupt, undefined);
+        yield* Fiber.join(draining);
+        const settledEffects = yield* outbox.listByCommandId(
+          CommandId.make("other-session-message"),
+        );
+        assert.isTrue(
+          settledEffects.some(
+            (effect) =>
+              effect.request.type === "provider-turn.interrupt" && effect.status === "succeeded",
+          ),
+        );
+        // fork: Replaying the send receipt must not create a second queued replacement.
+        yield* restartSend;
+      } else if (delivery === "native background completion") {
         const completed = yield* watch(
           (event) =>
             event.type === "provider-thread.updated" &&
@@ -399,6 +571,14 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         request = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]!;
         assert.equal(checks, pauseAfter);
         yield* Fiber.join(draining);
+      } else if (delivery === "restart" || pendingRestart !== undefined) {
+        if (pendingRestart !== undefined) {
+          yield* Deferred.succeed(allowRestartDispatch, undefined);
+          yield* Fiber.join(pendingRestart);
+        } else {
+          yield* restartSend;
+        }
+        yield* worker.drain();
       } else {
         // fork: Two declined steers must keep their receipt identity, attribution and queue order.
         for (const suffix of delivery === "steer" ? ["", "-second"] : [""]) {
@@ -414,15 +594,49 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
                 ? { type: "steer_active", targetRunId: parent.id }
                 : { type: "queue_after_active" },
             createdBy: "agent",
-            creationSource: "mcp",
+            creationSource: delivery === "delegated completion wake" ? "server" : "mcp",
             senderThreadId: ThreadId.make("thread:sender"),
+            ...(delivery === "delegated completion wake"
+              ? {
+                  notification: {
+                    source: { kind: "delegated_task" as const, taskIds: [] },
+                    outcome: "completed" as const,
+                    summary: "Child completed",
+                  },
+                }
+              : {}),
           });
           yield* worker.drain();
         }
       }
       yield* worker.drain();
       const after = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(after.runtimeRequests.find((row) => row.id === request.id)!.status, "pending");
+      assert.deepEqual(
+        after.runtimeRequests.find((row) => row.id === request.id),
+        request,
+      );
+      // fork: A deferred restart must not create an interrupt intent or alter the live turn.
+      if (delivery === "restart" || preflightRace || lateRestart) {
+        assert.deepEqual(
+          after.runs.find((run) => run.id === parent.id),
+          parent,
+        );
+        const outbox = yield* EffectOutbox.EffectOutboxV2;
+        const effects = yield* outbox.listByCommandId(CommandId.make("other-session-message"));
+        assert.equal(
+          effects.some(
+            (effect) =>
+              effect.request.type === "provider-turn.interrupt" ||
+              effect.request.type === "provider-turn.restart",
+          ),
+          lateRestart,
+        );
+        assert.isFalse(
+          after.turnItems.some(
+            (item) => item.runId === parent.id && item.type === "run_interrupt_request",
+          ),
+        );
+      }
       const offersBeforeQuestion = delivery === "locked-check steer" ? 2 : 1;
       assert.lengthOf(
         offers,
@@ -430,12 +644,25 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         "no prompt may be offered while the question is pending",
       );
       assert.isFalse(batchAbort.signal.aborted);
+      assert.equal(interrupts, 0, "no SDK interrupt may reach the pending question");
+      assert.equal(closes, 0, "no query close may withdraw the pending question");
       const queued = after.runs.filter((run) => run.status === "queued");
       assert.lengthOf(
         queued,
-        delivery === "steer" ? 2 : delivery === "queue" || delivery === "post-check steer" ? 1 : 0,
+        delivery === "goal resume after preflight"
+          ? 0
+          : delivery === "steer"
+            ? 2
+            : delivery === "queue" ||
+                delivery === "restart" ||
+                preflightRace ||
+                lateRestart ||
+                delivery === "post-check steer" ||
+                delivery === "delegated completion wake"
+              ? 1
+              : 0,
       );
-      if (delivery === "steer" || delivery === "post-check steer") {
+      if (delivery === "post-check steer") {
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const effects = yield* outbox.listByCommandId(CommandId.make("other-session-message"));
         assert.isTrue(
@@ -450,7 +677,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         commandId: CommandId.make("answer"),
         threadId,
         requestId: request.id,
-        answers: { "Choose a target": "Staging" },
+        answers: draftAnswers,
       });
       yield* worker.drain();
       assert.deepEqual(yield* Fiber.join(permission!), {
@@ -489,9 +716,11 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       for (const [index, run] of queued.entries()) {
         assert.lengthOf(offers, index + 2);
         const content = JSON.stringify(offers[index + 1]!.message.content);
-        assert.include(content, "the agent in T3 thread");
-        assert.include(content, "thread:sender");
-        assert.include(content, `Progress from another session${index === 0 ? "" : "-second"}`);
+        if (goalText === undefined) {
+          assert.include(content, "the agent in T3 thread");
+          assert.include(content, "thread:sender");
+        }
+        assert.include(content, `${messageText}${index === 0 ? "" : "-second"}`);
         if (index === 0) assert.notInclude(content, "-second");
         const nextFinished = yield* finish(run.id);
         yield* Queue.offer(sdkMessages, result(`queued-completed-${index}`, false));
@@ -510,7 +739,10 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         assert.lengthOf(message, queued.length);
         for (const row of message) {
           assert.equal(row.createdBy, "agent");
-          assert.equal(row.creationSource, "mcp");
+          assert.equal(
+            row.creationSource,
+            delivery === "delegated completion wake" ? "server" : "mcp",
+          );
           assert.equal(row.senderThreadId, ThreadId.make("thread:sender"));
         }
       }
@@ -526,7 +758,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
   }).pipe(
     Effect.provide(
       Layer.mergeAll(
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         McpProviderSessions.layer,
         NodeServices.layer,
         NodeCrypto.layer,

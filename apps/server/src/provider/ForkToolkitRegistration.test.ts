@@ -1,3 +1,9 @@
+import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts"; // fork
+import * as HandoffTestkit from "../peer/handoff/ThreadHandoff.testkit.ts"; // fork
+import { ThreadImportService } from "../orchestration-v2/ThreadImportService.ts"; // fork
+import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts"; // fork
+import { McpSignIn } from "../mcpApps/McpSignIn.ts"; // fork
+import { HostResources } from "../resourceTelemetry/HostResources.ts"; // fork
 // fork: registration uses upstream's workflow, feedback and tool-visibility services.
 import { Workflows } from "../workflows/Workflows.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
@@ -54,6 +60,12 @@ import { ProviderRegistry } from "./ProviderRegistry.ts";
 
 // Registration only stores tool definitions, so the handlers' services are never called.
 const toolHandlerServices = Layer.mergeAll(
+  ThreadViewers.layer,
+  HandoffTestkit.layerUnused,
+  Layer.mock(ThreadImportService)({}),
+  Layer.mock(WorkspaceFolders)({}),
+  Layer.mock(McpSignIn)({}),
+  Layer.mock(HostResources)({}),
   Layer.mock(Workflows)({}),
   Layer.mock(TaskFolders)({}),
   Layer.mock(FeedbackStore)({}),
