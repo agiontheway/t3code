@@ -11,7 +11,7 @@ import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as DelegationGrants from "../fork/DelegationGrants.ts";
 import * as LegacyV1ThreadImporter from "./LegacyV1ThreadImporter.ts";
-import * as ProjectionReplay from "../testkit/ProjectionReplay.ts";
+import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 
 const layerDatabase = SqlitePersistence.layerMemory;

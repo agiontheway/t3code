@@ -99,8 +99,8 @@ export const repairLegacyForkMigration50 = Effect.fn("repairLegacyForkMigration5
 
 const runForkLedger = Migrator.make({});
 
-/** Fork migrations, keyed in `t3_fork_migrations`. Append only; never reuse an id. */
-export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
+// fork: a current upstream database may still lack the fork ledger.
+export const forkMigrationsPending = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   // fork: an up-to-date ledger must not acquire a write lock during a read-only recheck.
   const tables =
@@ -109,8 +109,14 @@ export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
     const [latest] = yield* sql<{
       readonly id: number | null;
     }>`SELECT MAX(migration_id) AS id FROM t3_fork_migrations`;
-    if ((latest?.id ?? 0) >= 5) return [];
+    return (latest?.id ?? 0) < 5;
   }
+  return true;
+});
+
+/** Fork migrations, keyed in `t3_fork_migrations`. Append only; never reuse an id. */
+export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
+  if (!(yield* forkMigrationsPending)) return [];
   return yield* runForkLedger({
     table: "t3_fork_migrations",
     loader: Migrator.fromRecord({
