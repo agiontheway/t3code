@@ -1860,9 +1860,9 @@ describe("automatic result delivery in the parent wake", () => {
     ),
   );
 
-  it.live.each(["agent_spawn", "delegate_task"] as const)(
-    "resumes a pre-upgrade queued %s wake for a Codex parent",
-    (tool) =>
+  it.live.each(["agent_spawn", "delegate_task", "mixed batch after agent_follow_up"] as const)(
+    "resumes a pre-upgrade queued wake for a Codex parent (%s)",
+    (scenario) =>
       withEnvironment(
         { deliverWakes: true, settings: { crossProviderAgentOutputCapChars: 500 } },
         (script, cwd) =>
@@ -1875,16 +1875,39 @@ describe("automatic result delivery in the parent wake", () => {
             const target = { providerInstanceId: CLAUDE, model: "claude-haiku-4-5" };
             script.responses.set(
               prompt,
-              tool === "agent_spawn"
+              scenario !== "delegate_task"
                 ? "A".repeat(400) + "Z".repeat(400)
                 : "Native result.\n\nAutomatically delivered cross-provider child result.\n{}",
             );
             const native = yield* OrchestratorMcpService.OrchestratorMcpService;
             const { taskId } =
-              tool === "agent_spawn"
+              scenario !== "delegate_task"
                 ? yield* spawn(root, { ...target, prompt })
                 : yield* native.delegateTask(root, { task: prompt, target, mode: "async" });
-            const wake = yield* awaitWake(ROOT, taskId);
+            let wake = yield* awaitWake(ROOT, taskId);
+            if (scenario === "mixed batch after agent_follow_up") {
+              const delegated = yield* native.delegateTask(root, {
+                task: "Native work.",
+                target,
+                mode: "async",
+              });
+              assert.isNotNull(delegated.childThreadId);
+              wake = yield* awaitWake(ROOT, delegated.taskId);
+              assert.deepEqual(wake.delegatedCompletion?.taskIds, [
+                NodeId.make(taskId),
+                delegated.taskId,
+              ]);
+              assert.include(wake.text, "done: Native work.");
+              succeeded(
+                yield* callTool(root, "agent_follow_up", {
+                  childId: delegated.childThreadId,
+                  prompt: `${KEEP_RUNNING} continue native work`,
+                }),
+              );
+              yield* waitUntilRunning(delegated.childThreadId);
+              const grants = yield* DelegationGrants.DelegationGrants;
+              assert.isTrue(yield* grants.isAliasOwned(delegated.childThreadId));
+            }
             const { aliasPayloadOffset, ...ownership } = wake.delegatedCompletion!;
             const orchestrator = yield* Orchestrator.OrchestratorV2;
             const parent = yield* orchestrator.getThreadProjection(ROOT);
@@ -1918,14 +1941,17 @@ describe("automatic result delivery in the parent wake", () => {
               (item) =>
                 item.type === "assistant_message" && item.runId === wake.runId ? [item.text] : [],
             );
-            const reference = `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId })}`;
-            if (tool === "delegate_task") {
+            const reference =
+              scenario === "mixed batch after agent_follow_up"
+                ? `Delegated tasks finished. Call task_status once per taskId in ${JSON.stringify(ownership.taskIds)}`
+                : `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId })}`;
+            if (scenario === "delegate_task") {
               assert.deepEqual(delivered, [`done: ${reference}`]);
             } else {
               assert.isDefined(aliasPayloadOffset);
               const payloads = payloadsOf(wake);
               assert.lengthOf(payloads, 1);
-              assert.deepInclude(payloads[0], { truncated: true, totalChars: 800 });
+              assert.deepInclude(payloads[0], { taskId, truncated: true, totalChars: 800 });
               assert.isAtMost((payloads[0]!.output as string).length, 500);
               assert.deepEqual(delivered, [
                 `done: ${reference}${wake.text.slice(aliasPayloadOffset)}`,

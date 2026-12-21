@@ -1190,28 +1190,37 @@ function delegatedCompletionWakeDetail(
   taskIds: ReadonlyArray<string>,
   tasks: ReadonlyArray<OrchestrationV2Subagent>,
   aliasTaskIds: ReadonlySet<string> = new Set(), // fork
+  storedWake?: string,
 ): string {
   let remainingBytes = DELEGATED_RESULT_INLINE_BYTES;
-  return taskIds
-    .map((taskId) => {
-      // fork: preserve the alias wake text; output follows in its capped payload.
-      if (aliasTaskIds.has(taskId))
-        return `Delegated task ${taskId} reached a terminal state. Use task_status with taskId ${taskId} to read the result.`;
-      const task = tasks.find((candidate) => candidate.id === taskId);
-      // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
-      const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
-      const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
-      if (task?.result != null) {
-        const detail = `${label}:\n${task.result}`;
-        const bytes = Buffer.byteLength(detail);
-        if (bytes <= remainingBytes) {
-          remainingBytes -= bytes;
-          return detail;
-        }
+  let prefix = "";
+  for (const taskId of taskIds) {
+    if (prefix !== "") prefix += "\n\n";
+    if (aliasTaskIds.has(taskId)) {
+      // fork: agent_follow_up may have claimed a native child since this batch was built.
+      // Only accept its alias reference at the exact boundary after the preceding tasks.
+      const reference = `Delegated task ${taskId} reached a terminal state. Use task_status with taskId ${taskId} to read the result.`;
+      if (storedWake === undefined || storedWake.startsWith(reference, prefix.length)) {
+        prefix += reference;
+        continue;
       }
-      return `${label}. Use task_status with taskId ${taskId} to read the result.`;
-    })
-    .join("\n\n");
+    }
+    const task = tasks.find((candidate) => candidate.id === taskId);
+    // A follow-up gets a fresh task id; the child thread links it to the task delegate_task returned.
+    const thread = task?.childThreadId == null ? "" : ` in child thread ${task.childThreadId}`;
+    const label = `Delegated task ${taskId}${task?.title == null ? "" : ` (${task.title})`}${thread}${task === undefined ? " reached a terminal state" : ` [${task.status}]`}`;
+    if (task?.result != null) {
+      const detail = `${label}:\n${task.result}`;
+      const bytes = Buffer.byteLength(detail);
+      if (bytes <= remainingBytes) {
+        remainingBytes -= bytes;
+        prefix += detail;
+        continue;
+      }
+    }
+    prefix += `${label}. Use task_status with taskId ${taskId} to read the result.`;
+  }
+  return prefix;
 }
 
 // Startup recovery settles whatever is still missed after this window.
@@ -3801,7 +3810,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       if (completion !== undefined && completion.aliasPayloadOffset === undefined) {
         const aliases = yield* completionAliasIds(completion.taskIds, tasks);
         if (aliases.size > 0) {
-          const native = delegatedCompletionWakeDetail(completion.taskIds, tasks, aliases);
+          const native = delegatedCompletionWakeDetail(
+            completion.taskIds,
+            tasks,
+            aliases,
+            queuedMessage.text,
+          );
           if (queuedMessage.text.startsWith(native + "\n\n")) {
             repairs.push({
               type: "message.updated",
