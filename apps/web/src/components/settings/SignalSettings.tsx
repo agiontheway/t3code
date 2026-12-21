@@ -1,5 +1,4 @@
 import { T, Var, useGT, msg } from "gt-react";
-import { m as resolveNow } from "../../i18n/messages";
 import { useEffect, useState, useRef } from "react";
 import {
   ThreadId,
@@ -14,7 +13,7 @@ import { signalRequest } from "@t3tools/client-runtime/state/signal";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import * as Option from "effect/Option";
 import { usePreparedConnection, useEnvironmentSessionState } from "../../state/session";
-import { useThreadShells } from "../../state/entities";
+import { useVisibleThreadShells } from "../../state/entities";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSettingsScope } from "./SettingsScopeContext";
 import { SettingsSection } from "./settingsLayout";
@@ -40,7 +39,7 @@ import {
 } from "../ui/select";
 
 const request = createRuntimeCommand(connectionAtomRuntime, {
-  label: resolveNow(msg("Signal integration")),
+  label: msg("Signal integration"),
   execute: signalRequest,
 });
 const blankRoute = (): SignalCommandRoute => ({
@@ -64,7 +63,7 @@ function CommandEditor({
 }) {
   const gt = useGT();
   const prepared = Option.getOrNull(usePreparedConnection(environmentId));
-  const allThreads = useThreadShells();
+  const allThreads = useVisibleThreadShells();
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const threads = signalThreadOptions(allThreads, environmentId, query);
@@ -73,7 +72,7 @@ function CommandEditor({
   );
   const [skills, setSkills] = useState<readonly string[]>([]);
   const [error, setError] = useState("");
-  const run = useAtomCommand(request, { reportFailure: false });
+  const run = useAtomCommand(request, { label: gt`Signal integration`, reportFailure: false });
   useEffect(() => {
     setSkills([]);
     setError("");
@@ -225,7 +224,7 @@ function SignalSettingsForm({
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
 
-  const run = useAtomCommand(request, { reportFailure: false });
+  const run = useAtomCommand(request, { label: gt`Signal integration`, reportFailure: false });
   useEffect(() => {
     if (loaded || !prepared) return;
     const requestGeneration = ++generation.current;

@@ -17,7 +17,7 @@ vi.mock("../../state/session", () => ({
   usePreparedConnection: () => Option.some(state.prepared),
   useEnvironmentSessionState: () => ({ data: { scopes: state.scopes } }),
 }));
-vi.mock("../../state/entities", () => ({ useThreadShells: () => [] }));
+vi.mock("../../state/entities", () => ({ useVisibleThreadShells: () => [] }));
 vi.mock("./SettingsScopeContext", () => ({
   useSettingsScope: () => ({ environments: [{ environmentId: "machine", label: "Machine" }] }),
 }));

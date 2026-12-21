@@ -6,6 +6,7 @@ import {
   ClaudeSettings,
   CommandId,
   MessageId,
+  NodeId,
   ProjectId,
   ProviderInstanceId,
   type RunId,
@@ -27,7 +28,7 @@ import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 import * as Stream from "effect/Stream";
 import * as EffectOutbox from "./EffectOutbox.ts";
-import * as ClaudeAdapterV2 from "./Adapters/ClaudeAdapterV2.ts";
+import * as ClaudeAdapter from "./Adapters/ClaudeAdapter.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -37,7 +38,7 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as Orchestrator from "./Orchestrator.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 
 // fork: Observe guard reads without changing the adapter's checks or the live SDK boundary.
@@ -137,6 +138,8 @@ const deliveries = [
   "locked-check steer",
   "queue",
   "delegated completion wake",
+  "linked child question",
+  "heartbeat",
   "tool result",
   "native background completion",
 ] as const;
@@ -158,10 +161,10 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
     const offers: SDKUserMessage[] = [];
     let interrupts = 0;
     let closes = 0;
-    let canUseTool: ClaudeAdapterV2.ClaudeAgentSdkQueryOptions["canUseTool"];
+    let canUseTool: ClaudeAdapter.ClaudeAgentSdkQueryOptions["canUseTool"];
     // @effect-diagnostics-next-line abortControllerInEffect:off - The fake SDK interrupts its batch independently of the test fiber.
     const batchAbort = new AbortController();
-    const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+    const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
       instanceId: modelSelection.instanceId,
       settings,
       environment: {},
@@ -438,7 +441,41 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       const before = yield* orchestrator.getThreadProjection(threadId);
       let request = before.runtimeRequests[0]!;
       const parent = before.runs[0]!;
-      if (lateRestart) {
+      // fork: the admission reactor retries the same occurrence after the active run.
+      const heartbeat = () =>
+        orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:heartbeat:question"),
+          threadId,
+          messageId: MessageId.make("heartbeat:question"),
+          text: messageText,
+          attachments: [],
+          dispatchMode: { type: "start_if_idle" },
+          createdBy: "user",
+          creationSource: "server",
+        });
+      if (delivery === "heartbeat") {
+        assert.equal((yield* Effect.flip(heartbeat()))._tag, "OrchestratorThreadBusyError");
+      } else if (delivery === "linked child question") {
+        // fork: same notification and provenance as RemoteDelegation.syncQuestions.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("server:remote-question:child:question"),
+          threadId,
+          messageId: MessageId.make("message:remote-question:child:question"),
+          text: messageText,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "delegated_task", taskIds: [NodeId.make("child")] },
+            sourceRunId: parent.id,
+            outcome: "updated",
+            summary: "Delegated task has a question",
+          },
+        });
+      } else if (lateRestart) {
         const draining = interruptedDrain ?? (yield* worker.drain().pipe(Effect.forkScoped));
         yield* Deferred.await(interruptReached);
         const outbox = yield* EffectOutbox.EffectOutboxV2;
@@ -657,6 +694,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
                 delivery === "restart" ||
                 preflightRace ||
                 lateRestart ||
+                delivery === "linked child question" ||
                 delivery === "post-check steer" ||
                 delivery === "delegated completion wake"
               ? 1
@@ -713,10 +751,24 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       yield* worker.drain();
       yield* orchestrator.resumeQueuedRuns;
       yield* worker.drain();
-      for (const [index, run] of queued.entries()) {
+      let deliveriesAfterRun = queued;
+      if (delivery === "heartbeat") {
+        const admitted = yield* heartbeat();
+        assert.equal((yield* heartbeat()).sequence, admitted.sequence);
+        yield* worker.drain();
+        deliveriesAfterRun = (yield* orchestrator.getThreadProjection(threadId)).runs.filter(
+          (run) => run.userMessageId === "heartbeat:question",
+        );
+        assert.lengthOf(deliveriesAfterRun, 1);
+      }
+      for (const [index, run] of deliveriesAfterRun.entries()) {
         assert.lengthOf(offers, index + 2);
         const content = JSON.stringify(offers[index + 1]!.message.content);
-        if (goalText === undefined) {
+        if (
+          goalText === undefined &&
+          delivery !== "linked child question" &&
+          delivery !== "heartbeat"
+        ) {
           assert.include(content, "the agent in T3 thread");
           assert.include(content, "thread:sender");
         }
@@ -731,11 +783,16 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
       }
       yield* orchestrator.resumeQueuedRuns;
       yield* worker.drain();
-      assert.lengthOf(offers, queued.length + offersBeforeQuestion);
+      assert.lengthOf(offers, deliveriesAfterRun.length + offersBeforeQuestion);
       const final = yield* orchestrator.getThreadProjection(threadId);
       assert.isFalse(final.turnItems.some((item) => item.type === "error"));
       const message = final.messages.filter((row) => row.id.startsWith("other-session-message"));
-      if (queued.length > 0) {
+      if (delivery === "linked child question") {
+        assert.lengthOf(
+          final.messages.filter((row) => row.id === "message:remote-question:child:question"),
+          1,
+        );
+      } else if (queued.length > 0) {
         assert.lengthOf(message, queued.length);
         for (const row of message) {
           assert.equal(row.createdBy, "agent");

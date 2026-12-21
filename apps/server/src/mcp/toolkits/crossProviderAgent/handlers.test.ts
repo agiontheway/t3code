@@ -13,7 +13,8 @@ import {
   MessageId,
   type ModelCapabilities,
   type ModelSelection,
-  type NodeId,
+  NodeId,
+  EventId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
@@ -29,7 +30,8 @@ import {
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts";
-import { AcpProviderCapabilitiesV2 } from "@t3tools/provider-acp/server/adapter";
+import { withMessageReferences } from "../../../orchestration-v2/NotificationMailbox.ts";
+import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
@@ -47,14 +49,15 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { McpSchema, McpServer } from "effect/ai";
 
-import { ClaudeProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import { CodexProviderCapabilitiesV2 } from "../../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { ClaudeProviderCapabilities } from "../../../orchestration-v2/Adapters/ClaudeAdapterSupport.ts";
+import { CodexProviderCapabilities } from "../../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as EventSink from "../../../orchestration-v2/EventSink.ts";
 import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptStore.ts";
 import * as DelegationGrants from "../../../orchestration-v2/fork/DelegationGrants.ts";
 import * as DelegationPolicy from "../../../orchestration-v2/fork/DelegationPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
-import * as ProviderReplayHarness from "../../../orchestration-v2/testkit/ProviderReplayHarness.ts";
+import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import DelegationGrantsMigration from "../../../persistence/ForkMigrations/004_DelegationGrants.ts";
@@ -193,7 +196,7 @@ function scriptedAdapter(input: {
   readonly driver: ProviderDriverKind;
   readonly capabilities: OrchestrationV2ProviderCapabilities;
   readonly script: TurnScript;
-}): ProviderAdapter.ProviderAdapterV2["Service"] {
+}): ProviderAdapter.ProviderAdapter["Service"] {
   return {
     instanceId: input.instanceId,
     driver: input.driver,
@@ -202,7 +205,7 @@ function scriptedAdapter(input: {
     openSession: (sessionInput) =>
       Effect.gen(function* () {
         input.script.sessionSelections.set(sessionInput.threadId, sessionInput.modelSelection);
-        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const events = yield* PubSub.unbounded<ProviderAdapter.ProviderAdapterEvent>();
         const now = yield* DateTime.now;
         const providerSession: OrchestrationV2ProviderSession = {
           id: sessionInput.providerSessionId,
@@ -216,17 +219,17 @@ function scriptedAdapter(input: {
           updatedAt: now,
           lastError: null,
         };
-        const publish = (providerEvents: ReadonlyArray<ProviderAdapter.ProviderAdapterV2Event>) =>
+        const publish = (providerEvents: ReadonlyArray<ProviderAdapter.ProviderAdapterEvent>) =>
           Effect.forEach(providerEvents, (event) => PubSub.publish(events, event), {
             discard: true,
           });
-        const turnInputs = new Map<ProviderTurnId, ProviderAdapter.ProviderAdapterV2TurnInput>();
+        const turnInputs = new Map<ProviderTurnId, ProviderAdapter.ProviderAdapterTurnInput>();
         const providerTurn = (
-          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           providerTurnId: ProviderTurnId,
           status: "running" | "completed" | "failed" | "interrupted",
           at: DateTime.Utc,
-        ): ProviderAdapter.ProviderAdapterV2Event => ({
+        ): ProviderAdapter.ProviderAdapterEvent => ({
           type: "provider_turn.updated",
           driver: input.driver,
           providerTurn: {
@@ -246,7 +249,7 @@ function scriptedAdapter(input: {
           },
         });
         const complete = (
-          turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
+          turnInput: ProviderAdapter.ProviderAdapterTurnInput,
           providerTurnId: ProviderTurnId,
         ) =>
           Effect.gen(function* () {
@@ -442,10 +445,10 @@ const makeLayer = (input: {
           driver: candidate.driver,
           capabilities:
             candidate.driver === "antigravity"
-              ? AcpProviderCapabilitiesV2
+              ? AcpProviderCapabilities
               : candidate.driver === "codex"
-                ? CodexProviderCapabilitiesV2
-                : ClaudeProviderCapabilitiesV2,
+                ? CodexProviderCapabilities
+                : ClaudeProviderCapabilities,
           script: input.script,
         }),
       ),
@@ -1666,6 +1669,106 @@ const payloadsOf = (message: OrchestrationV2ConversationMessage) =>
 const SOL = { providerInstanceId: CODEX, model: "gpt-5.6-sol" };
 
 describe("automatic result delivery in the parent wake", () => {
+  // fork: terminal settlement includes prior telemetry, and a late turn refreshes it.
+  it.live("retains child usage through failed settlement and subsequent updates", () =>
+    withEnvironment({ deliverWakes: true }, (script, cwd) =>
+      Effect.gen(function* () {
+        const root = yield* seedRoot(cwd);
+        const prompt = `${FAIL} child telemetry`;
+        const gate = yield* Deferred.make<void>();
+        script.gates.set(prompt, gate);
+        const task = yield* spawn(root, { ...SOL, prompt });
+        const childThreadId = ThreadId.make(task.childId);
+        yield* waitUntilRunning(childThreadId);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const eventSink = yield* EventSink.EventSinkV2;
+        const now = yield* DateTime.now;
+        const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
+        const providerThreadId = ProviderThreadId.make("provider-thread:usage-child");
+        const providerTurn = (
+          id: string,
+          ordinal: number,
+          status: "running" | "completed",
+          inputTokens: number,
+        ) => ({
+          id: EventId.make(`event:usage-child:turn:${id}:${status}`),
+          type: "provider-turn.updated" as const,
+          threadId: childThreadId,
+          occurredAt: now,
+          payload: {
+            id: ProviderTurnId.make(`provider-turn:usage-child:${id}`),
+            providerThreadId,
+            nodeId: NodeId.make(`node:usage-child:turn:${id}`),
+            runAttemptId: null,
+            nativeTurnRef: null,
+            ordinal,
+            status,
+            startedAt: now,
+            completedAt: status === "completed" ? now : null,
+            turnTokenUsage: {
+              usageScope: "main_agent" as const,
+              usageStatus: "complete" as const,
+              hasSubagents: false,
+              inputTokens,
+              cachedInputTokens: 100,
+              outputTokens: 20,
+            },
+          },
+        });
+        // A running turn does not wake the live refresh, so recovery alone writes usage.
+        yield* eventSink.write({
+          commandId: CommandId.make("command:usage-child:telemetry"),
+          events: [
+            providerTurn("one", 1, "running", 1000),
+            {
+              id: EventId.make("event:usage-child:tool"),
+              type: "node.updated",
+              threadId: childThreadId,
+              occurredAt: now,
+              payload: {
+                id: NodeId.make("node:usage-child:tool"),
+                threadId: childThreadId,
+                runId: childRun.id,
+                parentNodeId: null,
+                rootNodeId: NodeId.make("node:usage-child:root"),
+                kind: "tool_call",
+                status: "completed",
+                countsForRun: true,
+                providerThreadId: null,
+                providerTurnId: null,
+                nativeItemRef: null,
+                runtimeRequestId: null,
+                checkpointScopeId: null,
+                startedAt: now,
+                completedAt: now,
+              },
+            },
+          ],
+        });
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* awaitWake(ROOT, task.taskId);
+        const withUsage = yield* orchestrator.getThreadProjection(ROOT);
+        const measuredTask = withUsage.subagents.find((row) => row.id === task.taskId);
+        assert.equal(measuredTask?.status, "failed");
+        assert.deepEqual(measuredTask?.usage, { totalTokens: 1120, toolUses: 1 });
+
+        yield* eventSink.write({
+          commandId: CommandId.make("command:usage-child:second-turn"),
+          events: [providerTurn("two", 2, "completed", 2000)],
+        });
+        yield* awaitProjection(ROOT, (p) =>
+          p.subagents.some((row) => row.id === task.taskId && row.usage?.totalTokens === 3240),
+        );
+        const row = (yield* orchestrator.getThreadProjection(ROOT)).subagents.find(
+          (candidate) => candidate.id === task.taskId,
+        );
+        assert.equal(row?.status, "failed");
+        assert.deepEqual(row?.usage, { totalTokens: 3240, toolUses: 1 });
+      }),
+    ),
+  );
+
   it.live.each([
     ...(["completed", "error", "interrupted"] as const).map((outcome) => ({
       outcome,
@@ -1730,7 +1833,13 @@ describe("automatic result delivery in the parent wake", () => {
           // Upstream also inlines native results; it must not duplicate uncapped alias output.
           assert.notInclude(wake.text, "A".repeat(400));
           assert.notInclude(wake.text, "Z".repeat(400));
-          const [payload] = payloadsOf(wake);
+          const codexPrompt = withMessageReferences(
+            wake,
+            { prefersMessageReferences: true },
+            false,
+          );
+          assert.deepEqual(payloadsOf(codexPrompt), payloadsOf(wake));
+          const [payload] = payloadsOf(codexPrompt);
           assert.strictEqual(payload?.truncated, true);
           assert.strictEqual(payload?.totalChars, 800);
           const output = payload?.output as string;
@@ -1754,6 +1863,10 @@ describe("automatic result delivery in the parent wake", () => {
           mode: "async",
         });
         const nativeWake = yield* awaitWake(ROOT, delegated.taskId);
+        assert.equal(
+          withMessageReferences(nativeWake, { prefersMessageReferences: true }, false).text,
+          `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId: delegated.taskId })}`,
+        );
         // Upstream now includes native results inline. Alias wakes retain the fork payload.
         assert.strictEqual(
           nativeWake.text,
