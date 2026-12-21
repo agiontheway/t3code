@@ -2082,11 +2082,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     grants: completionGrants,
     serverSettings,
   });
-  const delegatedCompletionWakeText = Effect.fn("delegatedCompletionWakeText")(function* (
-    ownership: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+  const completionAliasIds = Effect.fn("Orchestrator.completionAliasIds")(function* (
+    taskIds: ReadonlyArray<string>,
     subagents: ReadonlyArray<OrchestrationV2Subagent>,
   ) {
-    const taskIds: ReadonlyArray<string> = ownership.taskIds;
     // fork: upstream now inlines results too; alias output must appear only in its capped payload.
     const grants = Option.getOrUndefined(completionGrants);
     const aliases =
@@ -2102,10 +2101,17 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                     Effect.orElseSucceed(() => null),
                   ),
           );
+    return new Set(aliases.filter((id) => id !== null));
+  });
+  const delegatedCompletionWakeText = Effect.fn("delegatedCompletionWakeText")(function* (
+    ownership: NonNullable<OrchestrationV2ConversationMessage["delegatedCompletion"]>,
+    subagents: ReadonlyArray<OrchestrationV2Subagent>,
+  ) {
+    const taskIds: ReadonlyArray<string> = ownership.taskIds;
     const native = delegatedCompletionWakeDetail(
       taskIds,
       subagents,
-      new Set(aliases.filter((id) => id !== null)),
+      yield* completionAliasIds(taskIds, subagents),
     );
     const text = yield* forkCompletionWakeText(
       native,
@@ -3787,8 +3793,33 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const detachReason = freshContext
         ? FRESH_CONTEXT_DETACH_REASON
         : "Provider or model selection changed.";
+      const tasks = yield* notificationTasks(threadId, queuedMessage, projection.subagents);
+      // fork: pre-upgrade wakes lack the suffix offset. Reproduce the entire native prefix
+      // from durable tasks and grants so child output cannot supply a false boundary.
+      const completion = queuedMessage.delegatedCompletion;
+      const repairs: Array<Omit<OrchestrationV2DomainEvent, "id">> = [];
+      if (completion !== undefined && completion.aliasPayloadOffset === undefined) {
+        const aliases = yield* completionAliasIds(completion.taskIds, tasks);
+        if (aliases.size > 0) {
+          const native = delegatedCompletionWakeDetail(completion.taskIds, tasks, aliases);
+          if (queuedMessage.text.startsWith(native + "\n\n")) {
+            repairs.push({
+              type: "message.updated",
+              threadId,
+              runId: queuedRun.id,
+              occurredAt: now,
+              payload: {
+                ...queuedMessage,
+                delegatedCompletion: { ...completion, aliasPayloadOffset: native.length },
+                updatedAt: now,
+              },
+            });
+          }
+        }
+      }
       yield* writeSystemEvents(
         [
+          ...repairs,
           ...(selectionChanged
             ? [
                 {
@@ -3918,11 +3949,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             nodeId: rootNodeId,
             providerInstanceId: queuedRun.providerInstanceId,
             occurredAt: now,
-            payload: notificationTurnItem(
-              userTurnItem,
-              queuedMessage,
-              yield* notificationTasks(threadId, queuedMessage, projection.subagents),
-            ),
+            payload: notificationTurnItem(userTurnItem, queuedMessage, tasks),
           },
           {
             type: "run.updated",

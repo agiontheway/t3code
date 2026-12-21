@@ -56,6 +56,7 @@ import * as CommandReceiptStore from "../../../orchestration-v2/CommandReceiptSt
 import * as DelegationGrants from "../../../orchestration-v2/fork/DelegationGrants.ts";
 import * as DelegationPolicy from "../../../orchestration-v2/fork/DelegationPolicy.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
+import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../../../orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderReplayHarness from "../../../../testkit/ProviderReplayHarness.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -178,6 +179,7 @@ const DEFAULT_PROVIDERS: ReadonlyArray<ServerProvider> = [
 
 /** What a scripted child turn answers, and an optional gate it waits on before answering. */
 interface TurnScript {
+  queueCompletions?: boolean;
   readonly responses: Map<string, string>;
   readonly gates: Map<string, Deferred.Deferred<void>>;
   readonly sessionSelections: Map<ThreadId, ModelSelection>;
@@ -214,7 +216,12 @@ function scriptedAdapter(input: {
           status: "ready",
           cwd: sessionInput.runtimePolicy.cwd ?? process.cwd(),
           model: sessionInput.modelSelection.model,
-          capabilities: input.capabilities,
+          capabilities: input.script.queueCompletions
+            ? {
+                ...input.capabilities,
+                turns: { ...input.capabilities.turns, supportsActiveSteering: false },
+              }
+            : input.capabilities,
           createdAt: now,
           updatedAt: now,
           lastError: null,
@@ -320,6 +327,8 @@ function scriptedAdapter(input: {
           driver: input.driver,
           providerSessionId: sessionInput.providerSessionId,
           providerSession,
+          prefersMessageReferences:
+            input.script.queueCompletions === true && input.driver === "codex",
           events: Stream.fromPubSub(events),
           ensureThread: (threadInput) =>
             Effect.gen(function* () {
@@ -1849,6 +1858,81 @@ describe("automatic result delivery in the parent wake", () => {
           assert.include(output, `call agent_result with childId "${handle.childId}"`);
         }),
     ),
+  );
+
+  it.live.each(["agent_spawn", "delegate_task"] as const)(
+    "resumes a pre-upgrade queued %s wake for a Codex parent",
+    (tool) =>
+      withEnvironment(
+        { deliverWakes: true, settings: { crossProviderAgentOutputCapChars: 500 } },
+        (script, cwd) =>
+          Effect.gen(function* () {
+            script.queueCompletions = true;
+            const root = yield* seedRoot(cwd, {
+              modelSelection: { instanceId: CODEX, model: SOL.model },
+            });
+            const prompt = "Report the findings.";
+            const target = { providerInstanceId: CLAUDE, model: "claude-haiku-4-5" };
+            script.responses.set(
+              prompt,
+              tool === "agent_spawn"
+                ? "A".repeat(400) + "Z".repeat(400)
+                : "Native result.\n\nAutomatically delivered cross-provider child result.\n{}",
+            );
+            const native = yield* OrchestratorMcpService.OrchestratorMcpService;
+            const { taskId } =
+              tool === "agent_spawn"
+                ? yield* spawn(root, { ...target, prompt })
+                : yield* native.delegateTask(root, { task: prompt, target, mode: "async" });
+            const wake = yield* awaitWake(ROOT, taskId);
+            const { aliasPayloadOffset, ...ownership } = wake.delegatedCompletion!;
+            const orchestrator = yield* Orchestrator.OrchestratorV2;
+            const parent = yield* orchestrator.getThreadProjection(ROOT);
+            const run = parent.runs.find((r) => r.id === ownership.parentRunId)!;
+            assert.equal(parent.runs.find((r) => r.id === wake.runId)?.status, "queued");
+
+            // Persist the old shape and ended parent without triggering the live queue drain.
+            const store = yield* ProjectionStore.ProjectionStoreV2;
+            const now = yield* DateTime.now;
+            yield* store.apply({
+              id: EventId.make("event:legacy-wake"),
+              type: "message.updated",
+              threadId: ROOT,
+              occurredAt: now,
+              payload: { ...wake, delegatedCompletion: ownership },
+            });
+            yield* store.apply({
+              id: EventId.make("event:legacy-parent-ended"),
+              type: "run.updated",
+              threadId: ROOT,
+              occurredAt: now,
+              payload: { ...run, status: "completed", completedAt: now },
+            });
+            yield* orchestrator.recoverDelegatedTasks;
+            assert.equal(yield* orchestrator.resumeQueuedRuns, 1);
+            yield* awaitProjection(ROOT, (p) =>
+              p.runs.some((r) => r.id === wake.runId && r.status === "completed"),
+            );
+            // The scripted adapter echoes the prompt it actually received.
+            const delivered = (yield* orchestrator.getThreadProjection(ROOT)).turnItems.flatMap(
+              (item) =>
+                item.type === "assistant_message" && item.runId === wake.runId ? [item.text] : [],
+            );
+            const reference = `Delegated task finished. Read the result with task_status ${JSON.stringify({ taskId })}`;
+            if (tool === "delegate_task") {
+              assert.deepEqual(delivered, [`done: ${reference}`]);
+            } else {
+              assert.isDefined(aliasPayloadOffset);
+              const payloads = payloadsOf(wake);
+              assert.lengthOf(payloads, 1);
+              assert.deepInclude(payloads[0], { truncated: true, totalChars: 800 });
+              assert.isAtMost((payloads[0]!.output as string).length, 500);
+              assert.deepEqual(delivered, [
+                `done: ${reference}${wake.text.slice(aliasPayloadOffset)}`,
+              ]);
+            }
+          }),
+      ),
   );
 
   it.live("keeps the native wake for delegate_task children until an alias follows one up", () =>
