@@ -1,9 +1,6 @@
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelCapabilities,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { type ModelCapabilities } from "@t3tools/contracts/model";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProviderModel } from "@t3tools/contracts/server";
 import { createModelSelection } from "@t3tools/shared/model";
 import { assert, describe, it } from "@effect/vitest";
 

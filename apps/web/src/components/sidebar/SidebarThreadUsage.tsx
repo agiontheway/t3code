@@ -1,6 +1,6 @@
 import { useFormattingLocale } from "../../i18n/I18nProvider"; // fork
 import { useGT } from "gt-react";
-import type { OrchestrationV2ThreadShell } from "@t3tools/contracts";
+import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
 import { formatSubagentTokenCount } from "@t3tools/client-runtime/state/subagentRuntime";
 import { GaugeIcon } from "lucide-react";
 import { formatContextWindowTokens } from "../../lib/contextWindow";

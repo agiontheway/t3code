@@ -1,5 +1,6 @@
 // fork: agent_* aliases use native app-owned delegated tasks; keep lifecycle and grants there.
 // This layer owns route/caller eligibility, effort inheritance, output caps and ancestor ownership.
+import { type NodeId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   CROSS_PROVIDER_AGENT_CALLER_DRIVERS,
   CROSS_PROVIDER_AGENT_TARGET_DRIVERS,
@@ -18,14 +19,12 @@ import {
   type CrossProviderAgentWaitChild,
   type CrossProviderAgentWaitInput,
   type CrossProviderAgentWaitOutput,
-  type NodeId,
-  type OrchestratorMcpFailure,
-  type OrchestrationV2ThreadShell,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerSettings,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/crossProviderAgent";
+import { type OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { type OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProvider } from "@t3tools/contracts/server";
+import { type ServerSettings } from "@t3tools/contracts/settings";
 import { resolveCrossProviderAgentRoutes } from "@t3tools/shared/crossProviderAgentRoutes";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

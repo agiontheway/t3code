@@ -1,11 +1,11 @@
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HeartbeatCronExpression,
   HeartbeatJobId,
   HeartbeatOccurrenceId,
   HeartbeatPrompt,
   HeartbeatTimeZone,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
 import { assert, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom"; // fork: Effect split Crypto services.
 import * as Deferred from "effect/Deferred";

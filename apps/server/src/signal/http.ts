@@ -1,4 +1,5 @@
-import { AuthAccessReadScope, AuthAccessWriteScope, EnvironmentHttpApi } from "@t3tools/contracts";
+import { AuthAccessReadScope, AuthAccessWriteScope } from "@t3tools/contracts/auth";
+import { EnvironmentHttpApi } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpEffect from "effect/http/HttpEffect";

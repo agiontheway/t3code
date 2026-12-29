@@ -7,7 +7,7 @@
  * child settling and the parent waking delivers the same text. Native `delegate_task` children
  * keep the native wake text unchanged.
  */
-import type { OrchestrationV2Subagent } from "@t3tools/contracts";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

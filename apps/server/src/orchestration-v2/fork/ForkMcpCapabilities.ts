@@ -1,10 +1,12 @@
 import {
   CROSS_PROVIDER_AGENT_CALLER_DRIVERS,
   CROSS_PROVIDER_AGENT_TOOL_NAMES,
+} from "@t3tools/contracts/crossProviderAgent";
+import {
   isProviderNativeSubagentThread,
   type OrchestrationV2AppThread,
-  type ProviderDriverKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 /** The fork's MCP capability bits, minted per thread credential. */
 export const FORK_MCP_CAPABILITIES = ["crossProviderAgents", "delegation", "heartbeat"] as const;

@@ -1,4 +1,5 @@
-import type { SignalBinding, SignalConfigure, ThreadId } from "@t3tools/contracts";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { SignalBinding, SignalConfigure } from "@t3tools/contracts/environmentHttp";
 import * as Effect from "effect/Effect";
 import { RemoteEnvironmentAuthorization } from "../authorization/service.ts";
 import type { PreparedConnection } from "../connection/model.ts";

@@ -1,11 +1,9 @@
+import { CommandId, MessageId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import { HeartbeatOccurrenceId } from "@t3tools/contracts/heartbeat";
 import {
-  CommandId,
-  HeartbeatOccurrenceId,
-  MessageId,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

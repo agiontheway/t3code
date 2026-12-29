@@ -1,10 +1,7 @@
-import {
-  CROSS_PROVIDER_AGENT_TARGET_DRIVERS,
-  isProviderAvailable,
-  type CrossProviderAgentRoutes,
-  type ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { CROSS_PROVIDER_AGENT_TARGET_DRIVERS } from "@t3tools/contracts/crossProviderAgent";
+import { type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { isProviderAvailable, type ServerProvider } from "@t3tools/contracts/server";
+import { type CrossProviderAgentRoutes } from "@t3tools/contracts/settings";
 
 /**
  * A provider instance the cross-provider tools may target, resolved against

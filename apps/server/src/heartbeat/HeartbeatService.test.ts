@@ -1,16 +1,13 @@
+import { CommandId, EventId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  EventId,
   HeartbeatCronExpression,
   HeartbeatDelaySeconds,
   HeartbeatJobId,
   HeartbeatOccurrenceId,
   HeartbeatPrompt,
   HeartbeatTimeZone,
-  MessageId,
-  type OrchestrationV2StoredEvent,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
+import { type OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
 import { assert, it } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom"; // fork: Effect split Crypto services.
 import * as DateTime from "effect/DateTime";

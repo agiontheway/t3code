@@ -1,13 +1,8 @@
 import { T, Var, useGT, msg } from "gt-react";
 import { useEffect, useState, useRef } from "react";
-import {
-  ThreadId,
-  AuthAccessWriteScope,
-  AuthAccessReadScope,
-  type EnvironmentId,
-  type SignalBinding,
-  type SignalCommandRoute,
-} from "@t3tools/contracts";
+import { AuthAccessWriteScope, AuthAccessReadScope } from "@t3tools/contracts/auth";
+import { ThreadId, type EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type SignalBinding, type SignalCommandRoute } from "@t3tools/contracts/environmentHttp";
 import { createRuntimeCommand } from "@t3tools/client-runtime/state/runtime";
 import { signalRequest } from "@t3tools/client-runtime/state/signal";
 import { connectionAtomRuntime } from "../../connection/runtime";

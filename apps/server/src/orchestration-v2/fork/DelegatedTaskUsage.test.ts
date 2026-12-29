@@ -1,4 +1,4 @@
-import type { TurnTokenUsage } from "@t3tools/contracts";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import { describe, expect, it } from "vite-plus/test";
 
 import { delegatedTaskUsage, sameDelegatedTaskUsage } from "./DelegatedTaskUsage.ts";

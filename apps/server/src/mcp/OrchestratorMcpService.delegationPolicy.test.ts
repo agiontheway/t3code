@@ -1,20 +1,20 @@
 import { RemoteDelegation } from "../peer/RemoteDelegation.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ServerConfig from "../config.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
   NodeId,
-  OrchestratorMcpFailure,
-  type OrchestrationV2ThreadProjection,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
-  type ServerProvider,
   ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProvider } from "@t3tools/contracts/server";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
@@ -138,6 +138,9 @@ const delegateWithPolicy = (input: {
       turnItems: [],
     } as unknown as OrchestrationV2ThreadProjection;
     const layerDependencies = Layer.mergeAll(
+      ServerConfig.layerTest(process.cwd(), { prefix: "t3-delegation-" }).pipe(
+        Layer.provide(NodeServices.layer),
+      ),
       NodeServices.layer,
       NodeCrypto.layer,
       Layer.mock(ThreadManagementService.ThreadManagementService)({

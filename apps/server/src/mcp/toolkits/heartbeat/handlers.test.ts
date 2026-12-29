@@ -1,14 +1,13 @@
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   HeartbeatCronExpression,
   HeartbeatInvalidCronError,
   HeartbeatJobId,
   HeartbeatPrompt,
   HeartbeatTimeZone,
-  ProviderInstanceId,
-  ThreadId,
   type HeartbeatServiceError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

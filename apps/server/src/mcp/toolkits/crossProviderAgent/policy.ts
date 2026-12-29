@@ -7,11 +7,11 @@
 import {
   crossProviderAgentEffortOptionId,
   type CrossProviderAgentChildState,
-  type ModelSelection,
-  type OrchestratorMcpDelegatedTaskStatus,
-  type ProviderDriverKind,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/crossProviderAgent";
+import { type ModelSelection } from "@t3tools/contracts/modelSelection";
+import { type OrchestratorMcpDelegatedTaskStatus } from "@t3tools/contracts/orchestratorMcp";
+import { type ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { type ServerProviderModel } from "@t3tools/contracts/server";
 import {
   getModelSelectionStringOptionValue,
   getProviderOptionCurrentValue,
