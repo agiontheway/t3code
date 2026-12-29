@@ -1,4 +1,7 @@
-import type { OrchestrationV2ProviderTurn, OrchestrationV2Subagent } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
 
 export type DelegatedTaskUsage = NonNullable<OrchestrationV2Subagent["usage"]>;
 

@@ -113,40 +113,47 @@ const layerT3Home = ServerConfig.layerTest(process.cwd(), { prefix: "t3-sqlite-c
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("layerCliConfig", (it) => {
   // fork: after upstream commits its final transaction, a restart must still finish the ledger.
-  it.effect("installs the missing fork ledger even when upstream is current", () =>
-    Effect.gen(function* () {
-      yield* migrateTo(BUILD_MIGRATION_HEAD);
-      yield* Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const rows = yield* sql<{
-          id: number;
-        }>`SELECT migration_id AS id FROM t3_fork_migrations ORDER BY migration_id`;
-        assert.deepEqual(
-          rows.map((row) => row.id),
-          [1, 2, 3, 4, 5],
+  it.effect.each(["cli", "server"])(
+    "installs the missing fork ledger on %s startup even when upstream is current",
+    (client) =>
+      Effect.gen(function* () {
+        yield* migrateTo(BUILD_MIGRATION_HEAD);
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const rows = yield* sql<{
+            id: number;
+          }>`SELECT migration_id AS id FROM t3_fork_migrations ORDER BY migration_id`;
+          assert.deepEqual(
+            rows.map((row) => row.id),
+            [1, 2, 3, 4, 5],
+          );
+        }).pipe(
+          Effect.provide(
+            client === "cli" ? SqlitePersistence.layerCliConfig : SqlitePersistence.layerConfig,
+          ),
         );
-      }).pipe(Effect.provide(SqlitePersistence.layerCliConfig));
-      assert.equal(yield* latestRecordedMigrationId, BUILD_MIGRATION_HEAD);
-    }).pipe(Effect.provide(layerT3Home)),
+        assert.equal(yield* latestRecordedMigrationId, BUILD_MIGRATION_HEAD);
+      }).pipe(Effect.provide(layerT3Home)),
   );
 
-  it.effect("does not migrate a T3 home a running server owns", () =>
-    Effect.gen(function* () {
-      const recorded = BUILD_MIGRATION_HEAD - 1;
-      yield* migrateTo(recorded);
-      yield* ownT3Home();
+  it.effect.each([BUILD_MIGRATION_HEAD - 1, BUILD_MIGRATION_HEAD])(
+    "does not migrate a T3 home a running server owns at migration %i",
+    (recorded) =>
+      Effect.gen(function* () {
+        yield* migrateTo(recorded);
+        yield* ownT3Home();
 
-      const opened = yield* Effect.void.pipe(
-        Effect.provide(SqlitePersistence.layerCliConfig),
-        Effect.result,
-      );
+        const opened = yield* Effect.void.pipe(
+          Effect.provide(SqlitePersistence.layerCliConfig),
+          Effect.result,
+        );
 
-      assert.equal(yield* latestRecordedMigrationId, recorded);
-      assert.equal(opened._tag, "Failure");
-      if (opened._tag === "Failure") {
-        assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
-      }
-    }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
+        assert.equal(yield* latestRecordedMigrationId, recorded);
+        assert.equal(opened._tag, "Failure");
+        if (opened._tag === "Failure") {
+          assert.instanceOf(opened.failure, SqlitePersistence.ServerOwnsDatabaseError);
+        }
+      }).pipe(Effect.scoped, Effect.provide(layerT3Home)),
   );
 
   it.effect("rejects a newer schema before changing the journal mode or clearing statistics", () =>

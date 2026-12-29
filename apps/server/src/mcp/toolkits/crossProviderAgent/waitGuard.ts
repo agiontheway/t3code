@@ -3,7 +3,7 @@
  * blocks longer than a few seconds, and a thread that calls it in a loop is pointed at the
  * heartbeat tools instead.
  */
-import { CROSS_PROVIDER_AGENT_WAIT_CLAMP_SECONDS } from "@t3tools/contracts";
+import { CROSS_PROVIDER_AGENT_WAIT_CLAMP_SECONDS } from "@t3tools/contracts/crossProviderAgent";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 

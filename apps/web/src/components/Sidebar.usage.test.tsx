@@ -4,7 +4,7 @@ import { GTProvider, initializeGT } from "gt-react";
 import { act, cloneElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vite-plus/test";
-import { ProviderDriverKind } from "@t3tools/contracts";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import { deriveProviderInstanceEntries } from "../providerInstances";
 import { makeThreadFixture } from "../test-fixtures";
 

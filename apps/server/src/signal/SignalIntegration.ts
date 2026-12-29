@@ -1,16 +1,14 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no timingSafeEqual.
 import * as NodeCrypto from "node:crypto";
+import { CommandId, MessageId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
-  MessageId,
-  type OrchestrationV2ServerCommand,
   SignalIntegrationError,
   type SignalBinding,
   type SignalConfigure,
   type SignalTrigger,
   type SignalTriggerResult,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/environmentHttp";
+import { type OrchestrationV2ServerCommand } from "@t3tools/contracts/orchestrationV2";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

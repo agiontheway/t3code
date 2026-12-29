@@ -1,18 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto"; // fork: upstream projection hashing
 import { assert, it } from "@effect/vitest";
+import { CommandId, MessageId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  CommandId,
   HeartbeatJobId,
   HeartbeatOccurrenceId,
   HeartbeatPrompt,
-  MessageId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ThreadId,
   type HeartbeatOccurrenceOutcome,
-  type OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
+import { type OrchestrationV2StoredEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";

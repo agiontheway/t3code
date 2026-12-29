@@ -8,7 +8,7 @@
  * `fork_delegation_grants` row. No subagent task rows are synthesized on the parent, so the
  * child shows under the parent's Lineage but never triggers a completion wake.
  */
-import { ThreadId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";

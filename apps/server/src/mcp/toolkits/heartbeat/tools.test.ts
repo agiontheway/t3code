@@ -4,7 +4,7 @@ import {
   HeartbeatJobId,
   HeartbeatPrompt,
   HeartbeatTimeZone,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
 import * as Schema from "effect/Schema";
 
 import { HeartbeatCreateToolInput, HeartbeatToolkit, HeartbeatWakeupToolInput } from "./tools.ts";

@@ -1,9 +1,6 @@
-import type {
-  CrossProviderAgentRoutes,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ServerProvider,
-} from "@t3tools/contracts";
+import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { CrossProviderAgentRoutes } from "@t3tools/contracts/settings";
 
 /**
  * One row of the route editor. `selectedModels` empty means every model in

@@ -174,3 +174,14 @@ admission. Codex references native task results and keeps the capped alias paylo
 Check the separate fork ledger (1–5) even when upstream has reached 164. Repair legacy migration 50
 before running upstream migrations. Keep Node 26.14.0, the Alchemy beta.88 catalog and exact patched
 dependency pins including Nitro UI 0.6.1. Stamp the four 0.1.16 release manifests separately.
+
+## 0.1.18
+
+Use Node 26.15.1 and pnpm 12.26.0. Pin all 54 patched dependencies exactly before regenerating
+the lockfile. Upstream reaches migration 185. Both server and CLI check the separate fork ledger
+(1–5), and the CLI must hold ownership even when only that ledger needs work.
+
+Keep the Claude question lock through the final check and the entire send, including on provider
+wake turns. Defer both auto and explicit steer intents and check again after launch notices can
+become steers. Preserve the original mixed alias wake prefix for queued messages without an offset.
+Use direct contracts exports. Stamp the four 0.1.17 release manifests separately.

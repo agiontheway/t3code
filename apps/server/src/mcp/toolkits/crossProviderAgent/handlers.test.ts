@@ -1,35 +1,39 @@
 import { RemoteDelegation } from "../../../peer/RemoteDelegation.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as ServerConfig from "../../../config.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
+  EnvironmentId,
+  MessageId,
+  NodeId,
+  EventId,
+  ProjectId,
+  ProviderThreadId,
+  ProviderTurnId,
+  ThreadId,
+  TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type CrossProviderAgentCatalogOutput,
   type CrossProviderAgentErrorOutput,
   type CrossProviderAgentResultOutput,
   type CrossProviderAgentSpawnOutput,
   type CrossProviderAgentWaitOutput,
-  EnvironmentId,
-  MessageId,
-  type ModelCapabilities,
-  type ModelSelection,
-  NodeId,
-  EventId,
+} from "@t3tools/contracts/crossProviderAgent";
+import { type ModelCapabilities } from "@t3tools/contracts/model";
+import { type ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderCapabilities,
   type OrchestrationV2ProviderSession,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ThreadProjection,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ProviderThreadId,
-  ProviderTurnId,
-  type ServerProvider,
-  type ServerSettings,
-  ThreadId,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProvider } from "@t3tools/contracts/server";
+import { type ServerSettings } from "@t3tools/contracts/settings";
 import { withMessageReferences } from "../../../orchestration-v2/NotificationMailbox.ts";
 import { AcpProviderCapabilities } from "@t3tools/provider-acp/server/adapter";
 import { makeProviderFailure } from "@t3tools/provider-core/server/failure";
@@ -534,6 +538,7 @@ const makeLayer = (input: {
         workspaceScanDirectory: (cwd) => Effect.succeed(cwd),
       }),
     ),
+    Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-delegation-" })),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
 };
@@ -1980,7 +1985,7 @@ describe("automatic result delivery in the parent wake", () => {
         // Upstream now includes native results inline. Alias wakes retain the fork payload.
         assert.strictEqual(
           nativeWake.text,
-          `Delegated task ${delegated.taskId} in child thread ${delegated.childThreadId} [completed]:\nnative answer`,
+          `Delegated task [completed] in child thread ${delegated.childThreadId} (…${delegated.taskId.slice(-4)}):\nnative answer`,
         );
         // Reading the result natively consumes that wake.
         yield* native.taskStatus(root, delegated.taskId);

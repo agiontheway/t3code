@@ -12,8 +12,8 @@ import {
   CrossProviderAgentSpawnOutput,
   CrossProviderAgentWaitInput,
   CrossProviderAgentWaitOutput,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/crossProviderAgent";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 

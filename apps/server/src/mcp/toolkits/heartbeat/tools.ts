@@ -1,3 +1,4 @@
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import {
   HeartbeatCreateResult,
   HeartbeatCronExpression,
@@ -9,10 +10,9 @@ import {
   HeartbeatServiceError,
   HeartbeatTimeZone,
   HeartbeatWakeupResult,
-  McpCapabilityUnavailableError,
-  OrchestratorMcpFailure,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";

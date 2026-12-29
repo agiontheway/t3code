@@ -1,4 +1,4 @@
-import { McpCapabilityUnavailableError } from "@t3tools/contracts";
+import { McpCapabilityUnavailableError } from "@t3tools/contracts/previewAutomation";
 import * as Effect from "effect/Effect";
 
 import { heartbeatAccessAllowed } from "../../../heartbeat/HeartbeatAccess.ts";

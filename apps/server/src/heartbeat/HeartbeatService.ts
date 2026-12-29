@@ -1,3 +1,4 @@
+import { type ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   HeartbeatCronExpression,
   HeartbeatInvalidCronError,
@@ -19,8 +20,7 @@ import {
   type HeartbeatServiceError,
   type HeartbeatWakeupInput,
   type HeartbeatWakeupResult,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/heartbeat";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Cron from "effect/Cron";

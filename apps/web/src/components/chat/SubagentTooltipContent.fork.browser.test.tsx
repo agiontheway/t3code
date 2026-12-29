@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { render } from "../../../test/render";
 import { SubagentTooltipContent } from "./SubagentTooltipContent";
 

@@ -1,23 +1,27 @@
 import {
   CommandId,
   EventId,
-  HeartbeatJobId,
-  HeartbeatOccurrenceId,
-  HeartbeatPrompt,
   MessageId,
   NodeId,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   ThreadId,
   TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  HeartbeatJobId,
+  HeartbeatOccurrenceId,
+  HeartbeatPrompt,
   type HeartbeatOccurrenceOutcome,
+} from "@t3tools/contracts/heartbeat";
+import {
   type OrchestrationV2Actor,
   type OrchestrationV2Run,
   type OrchestrationV2RunStatus,
   type OrchestrationV2ServerCommand,
   type OrchestrationV2StoredEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";

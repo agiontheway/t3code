@@ -1,9 +1,9 @@
 import {
   OrchestrationV2ProviderTurnTokenUsage,
-  TurnTokenUsage,
   type OrchestrationV2ProviderTurn,
   type OrchestrationV2ThreadShell,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 import * as Schema from "effect/Schema";
 import { delegatedTaskUsage } from "./DelegatedTaskUsage.ts";
 

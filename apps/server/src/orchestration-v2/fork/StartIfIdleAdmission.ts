@@ -1,4 +1,5 @@
-import type { MessageId, OrchestrationV2ThreadProjection } from "@t3tools/contracts";
+import type { MessageId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 
 /**
  * Message id prefixes only the server mints: heartbeat deliveries

@@ -1,13 +1,12 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no sync sha256.
 import * as NodeCrypto from "node:crypto";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { SignalTrigger } from "@t3tools/contracts/environmentHttp";
 import {
-  EnvironmentId,
   OrchestrationV2ThreadShell,
   type OrchestrationV2ServerCommand,
-  ServerProvider,
-  SignalTrigger,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import { ServerProvider } from "@t3tools/contracts/server";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";

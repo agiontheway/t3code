@@ -3,16 +3,16 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  ClaudeSettings,
   CommandId,
   MessageId,
   NodeId,
   ProjectId,
-  ProviderInstanceId,
   type RunId,
   ThreadId,
-  type OrchestrationV2DomainEvent,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ClaudeSettings } from "@t3tools/contracts/settings";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -127,6 +127,9 @@ const result = (uuid: string, aborted: boolean) =>
 // fork: Reproduce SDK question withdrawal on an offered steer through the durable worker.
 const deliveries = [
   "steer",
+  "auto send",
+  "explicit steer send",
+  "late launch notice",
   "restart",
   "restart after preflight",
   "restart after commit",
@@ -179,6 +182,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
           canUseTool = input.options.canUseTool;
           return Effect.succeed({
             messages: Stream.fromQueue(sdkMessages),
+            hasListeningServer: Effect.succeed(false),
             offer: (message) =>
               Effect.sync(() => {
                 offers.push(message);
@@ -297,11 +301,15 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
           text: messageText,
           attachments: [],
           mode:
-            goalText === undefined
-              ? "restart"
-              : delivery === "goal steer after preflight"
+            delivery === "auto send"
+              ? "auto"
+              : delivery === "explicit steer send"
                 ? "steer"
-                : "auto",
+                : goalText === undefined
+                  ? "restart"
+                  : delivery === "goal steer after preflight"
+                    ? "steer"
+                    : "auto",
           createdBy: "agent",
           creationSource: "mcp",
           senderThreadId: ThreadId.make("thread:sender"),
@@ -428,6 +436,26 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
           },
         ),
       ).pipe(Effect.forkScoped);
+      const launch = delivery === "late launch notice";
+      if (launch) {
+        // fork: The launch notice has passed unattended admission before Claude asks.
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          commandId: CommandId.make("other-session-message"),
+          threadId,
+          messageId: MessageId.make("other-session-message"),
+          text: messageText,
+          attachments: [],
+          dispatchMode: { type: "queue_after_active" },
+          createdBy: "agent",
+          creationSource: "server",
+          notification: {
+            source: { kind: "system", launchedThreadId: ThreadId.make("thread:launched") },
+            outcome: "completed",
+            summary: "Launched thread completed",
+          },
+        });
+      }
       const lateQuestion = delivery === "post-check steer" || delivery === "locked-check steer";
       let permission = lateQuestion ? undefined : yield* ask;
       if (delivery === "restart registration behind dispatch") {
@@ -481,7 +509,10 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         assert.isTrue(
           (yield* outbox.listByCommandId(CommandId.make("other-session-message"))).some(
-            (effect) => effect.request.type === "provider-turn.interrupt",
+            (effect) =>
+              effect.request.type === "provider-turn.interrupt" &&
+              effect.request.keepDelegatedTasks === true &&
+              effect.request.externalSendStop?.stoppedBy?.threadId === "thread:sender",
           ),
         );
         yield* Deferred.succeed(allowInterrupt, undefined);
@@ -530,12 +561,12 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         yield* Queue.offer(sdkMessages, toolResult("build", false));
         yield* Fiber.join(completed);
       } else if (lateQuestion) {
-        // fork: Force the reviewer's scheduler yield after the old final guard, before offer.
+        // fork: Yield after preflight or inside the lock immediately before the atomic send.
         const paused = yield* Deferred.make<void>();
         const scheduler = yield* Scheduler.Scheduler;
         const dispatcher = scheduler.makeDispatcher();
         const lockWins = delivery === "locked-check steer";
-        const pauseAfter = lockWins ? 3 : 2;
+        const pauseAfter = lockWins ? 2 : 1;
         let pendingRef: unknown;
         let questionCount = () => -1;
         let checks = 0;
@@ -608,7 +639,14 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         request = (yield* orchestrator.getThreadProjection(threadId)).runtimeRequests[0]!;
         assert.equal(checks, pauseAfter);
         yield* Fiber.join(draining);
-      } else if (delivery === "restart" || pendingRestart !== undefined) {
+      } else if (launch) {
+        yield* worker.drain();
+      } else if (
+        delivery === "restart" ||
+        delivery === "auto send" ||
+        delivery === "explicit steer send" ||
+        pendingRestart !== undefined
+      ) {
         if (pendingRestart !== undefined) {
           yield* Deferred.succeed(allowRestartDispatch, undefined);
           yield* Fiber.join(pendingRestart);
@@ -695,12 +733,15 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
                 preflightRace ||
                 lateRestart ||
                 delivery === "linked child question" ||
+                launch ||
+                delivery === "auto send" ||
+                delivery === "explicit steer send" ||
                 delivery === "post-check steer" ||
                 delivery === "delegated completion wake"
               ? 1
               : 0,
       );
-      if (delivery === "post-check steer") {
+      if (delivery === "post-check steer" || launch) {
         const outbox = yield* EffectOutbox.EffectOutboxV2;
         const effects = yield* outbox.listByCommandId(CommandId.make("other-session-message"));
         assert.isTrue(
@@ -766,6 +807,7 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
         const content = JSON.stringify(offers[index + 1]!.message.content);
         if (
           goalText === undefined &&
+          !launch &&
           delivery !== "linked child question" &&
           delivery !== "heartbeat"
         ) {
@@ -798,9 +840,9 @@ it.effect.each(deliveries)("preserves an open question for other-session %s", (d
           assert.equal(row.createdBy, "agent");
           assert.equal(
             row.creationSource,
-            delivery === "delegated completion wake" ? "server" : "mcp",
+            delivery === "delegated completion wake" || launch ? "server" : "mcp",
           );
-          assert.equal(row.senderThreadId, ThreadId.make("thread:sender"));
+          assert.equal(row.senderThreadId, launch ? undefined : ThreadId.make("thread:sender"));
         }
       }
     }).pipe(
